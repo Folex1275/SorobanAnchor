@@ -1627,4 +1627,127 @@ mod tests {
             assert!(!entry.last_error.contains(secret));
         }
     }
+
+    // -----------------------------------------------------------------------
+    // Issue #1582 — idempotency for duplicate webhook deliveries
+    // -----------------------------------------------------------------------
+
+    /// A consumer that tracks delivered event IDs must be able to ignore a
+    /// duplicate delivery of the same event, so side effects happen only once.
+    #[test]
+    fn duplicate_delivery_is_safely_ignored_by_event_id() {
+        let payload = r#"{"event_id":"evt-synthetic-001","event":"deposit"}"#;
+        let config = make_config(1);
+        let mut dlq: BTreeMap<String, Vec<DlqEntry>> = BTreeMap::new();
+        let mut delivered_ids: Vec<String> = Vec::new();
+        let mut side_effects: u32 = 0;
+        let transport_calls: RefCell<u32> = RefCell::new(0);
+
+        // Simulate two deliveries of the same event to the same consumer.
+        for _ in 0..2 {
+            let result = deliver_webhook(
+                &config,
+                payload,
+                &mut dlq,
+                |_url, body, _sig| {
+                    *transport_calls.borrow_mut() += 1;
+                    // Consumer-side idempotency: only apply the side effect
+                    // the first time this event ID is seen.
+                    if !delivered_ids.iter().any(|id| body.contains(id)) {
+                        delivered_ids.push("evt-synthetic-001".to_string());
+                        side_effects += 1;
+                    }
+                    Ok(200)
+                },
+                |_| {},
+                || 1000,
+            );
+            assert!(result.is_ok());
+        }
+
+        assert_eq!(*transport_calls.borrow(), 2, "both deliveries reached the transport");
+        assert_eq!(delivered_ids.len(), 1, "event ID recorded exactly once");
+        assert_eq!(side_effects, 1, "side effect applied exactly once");
+        assert!(dlq.is_empty(), "successful duplicate deliveries must not dead-letter");
+    }
+
+    /// A duplicate delivery that fails on the first attempt but succeeds on a
+    /// retry must still leave the consumer with a single side effect.
+    #[test]
+    fn duplicate_delivery_after_retry_applies_side_effect_once() {
+        let payload = r#"{"event_id":"evt-synthetic-002","event":"withdraw"}"#;
+        let config = make_config(3);
+        let mut dlq: BTreeMap<String, Vec<DlqEntry>> = BTreeMap::new();
+        let mut seen_ids: Vec<String> = Vec::new();
+        let mut side_effects: u32 = 0;
+        let attempts: RefCell<u32> = RefCell::new(0);
+
+        let result = deliver_webhook(
+            &config,
+            payload,
+            &mut dlq,
+            |_url, body, _sig| {
+                let mut n = attempts.borrow_mut();
+                *n += 1;
+                if *n == 1 {
+                    return Ok(503);
+                }
+                if !seen_ids.iter().any(|id| body.contains(id)) {
+                    seen_ids.push("evt-synthetic-002".to_string());
+                    side_effects += 1;
+                }
+                Ok(200)
+            },
+            |_| {},
+            || 1000,
+        );
+
+        assert!(result.is_ok());
+        assert_eq!(*attempts.borrow(), 2, "first attempt failed, retry succeeded");
+        assert_eq!(seen_ids.len(), 1);
+        assert_eq!(side_effects, 1, "retry must not duplicate the side effect");
+        assert!(dlq.is_empty());
+    }
+
+    /// Distinct event IDs are each applied once, while a repeated ID is ignored.
+    #[test]
+    fn distinct_event_ids_are_applied_once_each() {
+        let config = make_config(1);
+        let mut dlq: BTreeMap<String, Vec<DlqEntry>> = BTreeMap::new();
+        let mut seen_ids: Vec<String> = Vec::new();
+        let mut side_effects: u32 = 0;
+
+        let payloads = [
+            r#"{"event_id":"evt-synthetic-010","event":"deposit"}"#,
+            r#"{"event_id":"evt-synthetic-011","event":"deposit"}"#,
+            r#"{"event_id":"evt-synthetic-010","event":"deposit"}"#,
+        ];
+
+        for payload in payloads {
+            let result = deliver_webhook(
+                &config,
+                payload,
+                &mut dlq,
+                |_url, body, _sig| {
+                    let id = if body.contains("evt-synthetic-010") {
+                        "evt-synthetic-010"
+                    } else {
+                        "evt-synthetic-011"
+                    };
+                    if !seen_ids.iter().any(|seen| seen == id) {
+                        seen_ids.push(id.to_string());
+                        side_effects += 1;
+                    }
+                    Ok(200)
+                },
+                |_| {},
+                || 1000,
+            );
+            assert!(result.is_ok());
+        }
+
+        assert_eq!(seen_ids.len(), 2, "two distinct event IDs recorded");
+        assert_eq!(side_effects, 2, "each distinct event applied once");
+        assert!(dlq.is_empty());
+    }
 }

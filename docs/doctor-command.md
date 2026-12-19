@@ -12,9 +12,45 @@ Source of truth: `doctor()` and the `check_*` functions in `src/main.rs`.
 anchorkit doctor                 # uses the default network
 anchorkit doctor --network testnet
 anchorkit doctor --fix           # may install the WASM target (see below)
+anchorkit doctor --json          # stable machine-readable output
 ```
 
 Exit status: `0` when every required check passes, `1` when any check fails. Warnings do not change the exit status. See [CLI exit-status reference](cli-exit-status.md).
+
+## Machine-readable output (`--json`)
+
+`anchorkit doctor --json` prints a single JSON object to stdout instead of the human-readable checklist. The format is stable: field names and status values are intended for automation and will not change without a documented version bump. The text output and exit codes are unchanged; `--json` only changes the rendering of the report.
+
+```json
+{
+  "checks": [
+    {
+      "name": "stellar_cli",
+      "status": "pass",
+      "message": "stellar 21.0.0",
+      "remediation": null
+    },
+    {
+      "name": "wasm_target",
+      "status": "fail",
+      "message": "wasm32-unknown-unknown target not installed",
+      "remediation": "Run `anchorkit doctor --fix` or `rustup target add wasm32-unknown-unknown`"
+    }
+  ]
+}
+```
+
+### Schema
+
+| Field | Type | Description |
+|---|---|---|
+| `checks` | array | One entry per diagnostic, in the same order as the text output |
+| `checks[].name` | string | Stable identifier for the diagnostic (e.g. `stellar_cli`, `wasm_target`, `network`) |
+| `checks[].status` | string | One of `pass`, `warn`, or `fail` |
+| `checks[].message` | string | Human-readable detail for the check; never contains secret values |
+| `checks[].remediation` | string or `null` | Suggested next step when the check is not `pass`; `null` when no action is needed |
+
+`status` maps directly to the text output: `pass` is a passing check, `warn` is a warning (does not affect exit status), and `fail` is a failing check (exit status `1`). The exit status of `--json` runs is identical to the text output.
 
 ## Diagnostics
 
@@ -68,3 +104,4 @@ Do not read a passing Network check as proof that the anchor service or its cont
 
 - [CLI exit-status reference](cli-exit-status.md)
 - `scripts/test_doctor.sh` runs `doctor` under several environment states.
+- `anchorkit doctor --json` for stable machine-readable output (see above).

@@ -85,3 +85,39 @@ fn help_uses_stdout_and_exit_zero() {
     assert!(String::from_utf8_lossy(&output.stdout).contains("Usage:"));
     assert!(output.stderr.is_empty());
 }
+
+#[test]
+fn deploy_dry_run_prints_summary_without_network_action() {
+    let sandbox = Sandbox::new();
+    let output = sandbox.run(&[
+        "--network",
+        "testnet",
+        "deploy",
+        "--contract-id",
+        "synthetic-contract",
+        "--dry-run",
+    ]);
+    assert_eq!(output.status.code(), Some(0));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("synthetic-contract"));
+    assert!(stdout.contains("testnet"));
+    assert!(!sandbox.0.join(".anchorkit/deployments.json").exists());
+}
+
+#[test]
+fn doctor_json_reports_stable_machine_readable_fields() {
+    let sandbox = Sandbox::new();
+    let output = sandbox.run(&["doctor", "--json"]);
+    assert_eq!(output.status.code(), Some(0));
+    let parsed: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let checks = parsed
+        .get("checks")
+        .and_then(|value| value.as_array())
+        .expect("doctor JSON must contain a checks array");
+    assert!(!checks.is_empty());
+    for check in checks {
+        assert!(check.get("name").and_then(|v| v.as_str()).is_some());
+        assert!(check.get("status").and_then(|v| v.as_str()).is_some());
+        assert!(check.get("remediation").is_some());
+    }
+}

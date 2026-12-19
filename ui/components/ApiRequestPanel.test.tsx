@@ -99,6 +99,15 @@ describe('ApiRequestPanel', () => {
       render(<ApiRequestPanel endpoint={mockEndpoint} />);
       expect(screen.getByText('No response yet')).toBeInTheDocument();
     });
+
+    it('matches snapshot for empty response state', () => {
+      const { container } = render(
+        <ApiRequestPanel endpoint="https://api.example.test/v1/empty" />
+      );
+      const emptyState = screen.getByText('No response yet');
+      expect(emptyState).toBeVisible();
+      expect(container).toMatchSnapshot();
+    });
   });
 
   describe('cURL Generation', () => {
