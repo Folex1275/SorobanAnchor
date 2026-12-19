@@ -262,6 +262,182 @@ pub struct AlertConfig {
     pub extra: BTreeMap<String, Value>,
 }
 
+/// Schema version identifier reported alongside offline validation results.
+///
+/// This is the version of the embedded `config_schema.json` contract used to
+/// interpret a configuration file. It is surfaced in validation reports so
+/// operators can tell which schema a file was checked against.
+pub const CONFIG_SCHEMA_VERSION: &str = "1.0";
+
+/// A single deprecated configuration key detected during loading.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DeprecationWarning {
+    /// Dot/bracket path of the deprecated key (e.g. `sessions.session_timeout`).
+    pub key: String,
+    /// Supported replacement key, or `None` when the key is simply removed.
+    pub replacement: Option<String>,
+    /// Human-readable migration timing guidance.
+    pub migration_timing: String,
+}
+
+impl DeprecationWarning {
+    /// Render the warning as a single human-readable line.
+    pub fn message(&self) -> String {
+        match &self.replacement {
+            Some(replacement) => format!(
+                "deprecated config key '{}': use '{}' instead ({}).",
+                self.key, replacement, self.migration_timing
+            ),
+            None => format!(
+                "deprecated config key '{}': remove it ({}).",
+                self.key, self.migration_timing
+            ),
+        }
+    }
+}
+
+/// Table of deprecated keys, their supported replacements, and migration timing.
+///
+/// Each entry is `(deprecated_path, replacement_path, migration_timing)`.
+const DEPRECATED_KEYS: &[(&str, Option<&str>, &str)] = &[
+    (
+        "sessions.session_timeout",
+        Some("sessions.session_timeout_seconds"),
+        "supported through schema 1.x; removal planned for schema 2.0",
+    ),
+    (
+        "sessions.operations_per_session_limit",
+        Some("sessions.operations_per_session"),
+        "supported through schema 1.x; removal planned for schema 2.0",
+    ),
+    (
+        "storage.audit_log_retention_days",
+        Some("sessions.audit_log_retention_days"),
+        "supported through schema 1.x; removal planned for schema 2.0",
+    ),
+    (
+        "monitoring.metrics_prefix",
+        Some("monitoring.metrics_namespace"),
+        "supported through schema 1.x; removal planned for schema 2.0",
+    ),
+];
+
+/// Scan a parsed config value for deprecated keys and return warnings.
+///
+/// The scan is purely structural: it walks the JSON object tree and matches
+/// dotted paths against [`DEPRECATED_KEYS`]. It never echoes values, only key
+/// names, so it is safe to surface in logs and offline reports.
+pub fn collect_deprecation_warnings(value: &Value) -> Vec<DeprecationWarning> {
+    let mut warnings = Vec::new();
+    for (deprecated, replacement, timing) in DEPRECATED_KEYS {
+        if has_dotted_path(value, deprecated) {
+            warnings.push(DeprecationWarning {
+                key: (*deprecated).to_string(),
+                replacement: replacement.map(|r| r.to_string()),
+                migration_timing: (*timing).to_string(),
+            });
+        }
+    }
+    warnings
+}
+
+/// Return `true` when `path` (dot-separated) resolves to an existing key in
+/// `value`. Array segments are not traversed; deprecated keys are object keys.
+fn has_dotted_path(value: &Value, path: &str) -> bool {
+    let mut current = value;
+    for segment in path.split('.') {
+        match current {
+            Value::Object(map) => match map.get(segment) {
+                Some(next) => current = next,
+                None => return false,
+            },
+            _ => return false,
+        }
+    }
+    true
+}
+
+/// Result of an offline validation pass, including schema version and any
+/// deprecation warnings. Used by offline report output paths.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ValidationReport {
+    /// Schema version used to interpret the file.
+    pub schema_version: String,
+    /// Deprecated keys found in the file (empty when none).
+    pub deprecation_warnings: Vec<DeprecationWarning>,
+}
+
+impl ValidationReport {
+    /// Render the report as a JSON object, preserving a stable key contract.
+    pub fn to_json(&self) -> Value {
+        let warnings: Vec<Value> = self
+            .deprecation_warnings
+            .iter()
+            .map(|w| {
+                let mut obj = serde_json::Map::new();
+                obj.insert("key".to_string(), Value::String(w.key.clone()));
+                obj.insert(
+                    "replacement".to_string(),
+                    match &w.replacement {
+                        Some(r) => Value::String(r.clone()),
+                        None => Value::Null,
+                    },
+                );
+                obj.insert(
+                    "migration_timing".to_string(),
+                    Value::String(w.migration_timing.clone()),
+                );
+                obj.insert("message".to_string(), Value::String(w.message()));
+                Value::Object(obj)
+            })
+            .collect();
+        let mut obj = serde_json::Map::new();
+        obj.insert(
+            "schema_version".to_string(),
+            Value::String(self.schema_version.clone()),
+        );
+        obj.insert("deprecation_warnings".to_string(), Value::Array(warnings));
+        Value::Object(obj)
+    }
+
+    /// Render the report as human-readable text lines.
+    pub fn to_text(&self) -> String {
+        let mut out = format!("schema_version: {}\n", self.schema_version);
+        for warning in &self.deprecation_warnings {
+            out.push_str("warning: ");
+            out.push_str(&warning.message());
+            out.push('\n');
+        }
+        out
+    }
+}
+
+/// Validate a config string offline and produce a [`ValidationReport`].
+///
+/// This runs the same parse/schema/semantic validation as
+/// [`parse_runtime_config_str`] and additionally reports the schema version
+/// used and any deprecated keys detected.
+pub fn validate_config_offline(
+    input: &str,
+    format: ConfigFormat,
+) -> Result<ValidationReport, String> {
+    let json_value: serde_json::Value = match format {
+        ConfigFormat::Json => serde_json::from_str(input).map_err(|e| e.to_string())?,
+        ConfigFormat::Toml => {
+            let toml_value: toml::Value = toml::from_str(input).map_err(|e| e.to_string())?;
+            serde_json::to_value(toml_value).map_err(|e| e.to_string())?
+        },
+    };
+    validate_against_schema(&json_value)?;
+    let config: RuntimeConfig =
+        serde_json::from_value(json_value.clone()).map_err(|e| e.to_string())?;
+    validate_runtime_config(&config)?;
+    Ok(ValidationReport {
+        schema_version: CONFIG_SCHEMA_VERSION.to_string(),
+        deprecation_warnings: collect_deprecation_warnings(&json_value),
+    })
+}
+
 pub fn parse_runtime_config_str(
     input: &str,
     format: ConfigFormat,
@@ -1657,5 +1833,89 @@ mod config_validation_tests {
             err.contains("reserve_composition"),
             "blank asset error must reference the field, got: {err}"
         );
+    }
+
+    // ── #1605: deprecation warnings ───────────────────────────────────────────
+
+    #[test]
+    fn test_deprecation_warning_names_key_replacement_and_timing() {
+        let json = r#"{
+            "contract": {"name": "test-anchor", "version": "1.0.0", "network": "stellar-testnet"},
+            "attestors": {"registry": [{"name": "attestor-1", "address": "GBBD6A7KNZF5WNWQEPZP5DYJD2AYUTLXRB6VXJ4RCX4RTNPPQVNF3GQ", "role": "kyc-issuer", "enabled": true}]},
+            "sessions": {"session_timeout": 3600}
+        }"#;
+        let value: Value = serde_json::from_str(json).unwrap();
+        let warnings = collect_deprecation_warnings(&value);
+        assert_eq!(warnings.len(), 1, "expected one deprecation warning");
+        let warning = &warnings[0];
+        assert_eq!(warning.key, "sessions.session_timeout");
+        assert_eq!(
+            warning.replacement.as_deref(),
+            Some("sessions.session_timeout_seconds")
+        );
+        assert!(
+            warning.migration_timing.contains("schema 2.0"),
+            "timing must explain migration window, got: {}",
+            warning.migration_timing
+        );
+        let message = warning.message();
+        assert!(message.contains("sessions.session_timeout"));
+        assert!(message.contains("sessions.session_timeout_seconds"));
+        assert!(message.contains("schema 2.0"));
+    }
+
+    #[test]
+    fn test_no_deprecation_warnings_for_current_config() {
+        let json = valid_config_json();
+        let value: Value = serde_json::from_str(&json).unwrap();
+        assert!(
+            collect_deprecation_warnings(&value).is_empty(),
+            "current config must not emit deprecation warnings"
+        );
+    }
+
+    // ── #1606: schema version in offline reports ──────────────────────────────
+
+    #[test]
+    fn test_offline_validation_report_includes_schema_version() {
+        let json = valid_config_json();
+        let report = validate_config_offline(&json, ConfigFormat::Json).unwrap();
+        assert_eq!(report.schema_version, CONFIG_SCHEMA_VERSION);
+        assert!(report.deprecation_warnings.is_empty());
+
+        let as_json = report.to_json();
+        assert_eq!(
+            as_json.get("schema_version").and_then(|v| v.as_str()),
+            Some(CONFIG_SCHEMA_VERSION),
+            "JSON report must include schema_version"
+        );
+        assert!(
+            as_json
+                .get("deprecation_warnings")
+                .map(|v| v.is_array())
+                .unwrap_or(false),
+            "JSON report must include deprecation_warnings array"
+        );
+
+        let text = report.to_text();
+        assert!(
+            text.contains(&format!("schema_version: {CONFIG_SCHEMA_VERSION}")),
+            "text report must include schema version, got: {text}"
+        );
+    }
+
+    #[test]
+    fn test_offline_validation_report_surfaces_deprecation_warnings() {
+        let json = r#"{
+            "contract": {"name": "test-anchor", "version": "1.0.0", "network": "stellar-testnet"},
+            "attestors": {"registry": [{"name": "attestor-1", "address": "GBBD6A7KNZF5WNWQEPZP5DYJD2AYUTLXRB6VXJ4RCX4RTNPPQVNF3GQ", "role": "kyc-issuer", "enabled": true}]},
+            "monitoring": {"metrics_prefix": "anchor"}
+        }"#;
+        let report = validate_config_offline(json, ConfigFormat::Json).unwrap();
+        assert_eq!(report.deprecation_warnings.len(), 1);
+        assert_eq!(report.deprecation_warnings[0].key, "monitoring.metrics_prefix");
+        let text = report.to_text();
+        assert!(text.contains("deprecated config key 'monitoring.metrics_prefix'"));
+        assert!(text.contains("monitoring.metrics_namespace"));
     }
 }

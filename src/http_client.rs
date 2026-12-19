@@ -1153,27 +1153,67 @@ fn extract_host(url: &str) -> Option<&str> {
     }
 }
 
+/// Masking rule applied to proxy URLs before they appear in diagnostics.
+///
+/// Any `user:pass@` userinfo component is replaced with `***@` so embedded
+/// credentials never reach logs or error messages. The scheme, host, port,
+/// path and query are kept verbatim to keep the offending URL identifiable.
+const PROXY_URL_MASK_RULE: &str =
+    "userinfo (user:pass@) is masked as ***@ before the URL is reported";
+
+/// Render a proxy URL for diagnostics, masking any embedded userinfo.
+///
+/// Returns the URL unchanged when it contains no `@` in its authority.
+fn mask_proxy_url_for_diagnostics(url: &str) -> String {
+    let scheme_end = match url.find("://") {
+        Some(idx) => idx + 3,
+        None => 0,
+    };
+    let rest = &url[scheme_end..];
+    let authority_end = rest
+        .find(['/', '?', '#'])
+        .unwrap_or(rest.len());
+    let authority = &rest[..authority_end];
+    match authority.rfind('@') {
+        Some(at) => {
+            let masked = alloc::format!(
+                "{}***@{}",
+                &url[..scheme_end],
+                &rest[at + 1..]
+            );
+            masked
+        }
+        None => String::from(url),
+    }
+}
+
 /// Validate a single proxy URL string.
+///
+/// Error messages always name the offending field (`proxy_url`,
+/// `http_proxy_url`, or `https_proxy_url`), report the URL with any embedded
+/// userinfo masked, and state the masking rule that was applied.
 fn validate_proxy_url(field: &str, url: &str) -> Result<(), String> {
+    let masked = mask_proxy_url_for_diagnostics(url);
     let rest = if let Some(rest) = url.strip_prefix("http://") {
         rest
     } else if let Some(rest) = url.strip_prefix("https://") {
         rest
     } else {
         return Err(alloc::format!(
-            "invalid proxy URL '{}' in {}: must start with http:// or https://",
-            url, field
+            "invalid proxy URL '{}' in {}: must start with http:// or https:// ({})",
+            masked, field, PROXY_URL_MASK_RULE
         ));
     };
     if extract_host(rest).is_none() {
         return Err(alloc::format!(
-            "invalid proxy URL '{}' in {}: missing host", url, field
+            "invalid proxy URL '{}' in {}: missing host ({})",
+            masked, field, PROXY_URL_MASK_RULE
         ));
     }
     if url.chars().any(|c| c.is_ascii_whitespace() || c.is_ascii_control()) {
         return Err(alloc::format!(
-            "invalid proxy URL '{}' in {}: contains whitespace or control characters",
-            url, field
+            "invalid proxy URL '{}' in {}: contains whitespace or control characters ({})",
+            masked, field, PROXY_URL_MASK_RULE
         ));
     }
     Ok(())
@@ -1293,20 +1333,29 @@ fn apply_proxy_config(
         }
         proxy_obj
     };
-    let bad_url = |url: &str, e: reqwest::Error| {
-        alloc::format!("invalid proxy URL '{}': {}", url, e)
+    let bad_url = |field: &str, url: &str, e: reqwest::Error| {
+        alloc::format!(
+            "invalid proxy URL '{}' in {}: {} ({})",
+            mask_proxy_url_for_diagnostics(url),
+            field,
+            e,
+            PROXY_URL_MASK_RULE
+        )
     };
 
     if let Some(url) = non_empty(&cfg.http_proxy_url) {
-        let proxy_obj = reqwest::Proxy::http(url).map_err(|e| bad_url(url, e))?;
+        let proxy_obj = reqwest::Proxy::http(url)
+            .map_err(|e| bad_url("http_proxy_url", url, e))?;
         builder = builder.proxy(finish(proxy_obj));
     }
     if let Some(url) = non_empty(&cfg.https_proxy_url) {
-        let proxy_obj = reqwest::Proxy::https(url).map_err(|e| bad_url(url, e))?;
+        let proxy_obj = reqwest::Proxy::https(url)
+            .map_err(|e| bad_url("https_proxy_url", url, e))?;
         builder = builder.proxy(finish(proxy_obj));
     }
     if let Some(url) = non_empty(&cfg.proxy_url) {
-        let proxy_obj = reqwest::Proxy::all(url).map_err(|e| bad_url(url, e))?;
+        let proxy_obj = reqwest::Proxy::all(url)
+            .map_err(|e| bad_url("proxy_url", url, e))?;
         builder = builder.proxy(finish(proxy_obj));
     }
 
@@ -2852,7 +2901,53 @@ mod tests {
         };
         let result = build_client(Some(&cfg), 10);
         assert!(result.is_err());
-        assert!(result.unwrap_err().contains("invalid proxy URL"));
+        let msg = result.unwrap_err();
+        assert!(msg.contains("invalid proxy URL"), "got: {msg}");
+        assert!(msg.contains("https_proxy_url"), "error must name the field, got: {msg}");
+        assert!(msg.contains("***@") || msg.contains("masked"), "error must state masking rule, got: {msg}");
+    }
+
+    #[test]
+    fn validate_proxy_url_names_field_and_masks_userinfo() {
+        // Synthetic malformed URL with embedded credentials.
+        let err = validate_proxy_url("proxy_url", "ftp://svc-user:s3cr3t@proxy.example.com:21")
+            .expect_err("non-http scheme must be rejected");
+        assert!(err.contains("proxy_url"), "must name the field: {err}");
+        assert!(err.contains("***@"), "userinfo must be masked: {err}");
+        assert!(!err.contains("s3cr3t"), "password must never leak: {err}");
+        assert!(!err.contains("svc-user"), "username must never leak: {err}");
+        assert!(err.contains("masked"), "must state the masking rule: {err}");
+    }
+
+    #[test]
+    fn validate_proxy_url_missing_host_names_field() {
+        let err = validate_proxy_url("http_proxy_url", "http://")
+            .expect_err("missing host must be rejected");
+        assert!(err.contains("http_proxy_url"), "must name the field: {err}");
+        assert!(err.contains("missing host"), "must explain the failure: {err}");
+        assert!(err.contains("masked"), "must state the masking rule: {err}");
+    }
+
+    #[test]
+    fn validate_proxy_url_whitespace_names_field_and_masks() {
+        let err = validate_proxy_url("https_proxy_url", "https://user:pw@proxy.example.com:3128 /x")
+            .expect_err("whitespace must be rejected");
+        assert!(err.contains("https_proxy_url"), "must name the field: {err}");
+        assert!(err.contains("***@"), "userinfo must be masked: {err}");
+        assert!(!err.contains("pw"), "password must never leak: {err}");
+        assert!(err.contains("masked"), "must state the masking rule: {err}");
+    }
+
+    #[test]
+    fn mask_proxy_url_for_diagnostics_leaves_plain_urls_untouched() {
+        assert_eq!(
+            mask_proxy_url_for_diagnostics("http://proxy.example.com:3128"),
+            "http://proxy.example.com:3128"
+        );
+        assert_eq!(
+            mask_proxy_url_for_diagnostics("http://svc-user:s3cr3t@proxy.example.com:3128"),
+            "http://***@proxy.example.com:3128"
+        );
     }
 
     #[cfg(feature = "std")]
