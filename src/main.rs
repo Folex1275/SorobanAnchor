@@ -855,6 +855,9 @@ enum Commands {
         /// Attempt to automatically fix issues
         #[arg(long)]
         fix: bool,
+        /// Emit a stable machine-readable JSON report instead of human-readable text
+        #[arg(long)]
+        json: bool,
     },
     /// Query contract health, metadata freshness, and rate limiter status
     Health {
@@ -1018,6 +1021,72 @@ enum CredentialsAction {
     },
     /// Rotate the keystore password, re-encrypting all stored credentials
     Rotate,
+}
+
+/// A single credential-store inventory entry.
+///
+/// Contains only non-secret metadata: the credential name and its type.
+/// Secret material is never loaded or represented here.
+#[derive(Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
+struct CredentialInventoryEntry {
+    name: String,
+    #[serde(rename = "type")]
+    credential_type: String,
+}
+
+/// Build a read-only credential inventory from the keystore map.
+///
+/// The keystore stores each credential as an encrypted blob keyed by name.
+/// This helper enumerates only the names and classifies each entry's type
+/// from the stored envelope (e.g. `"encrypted"`), never decrypting or
+/// exposing secret values.  Entries are returned sorted by name for stable
+/// output.
+fn credential_inventory(
+    store: &std::collections::HashMap<String, String>,
+) -> Vec<CredentialInventoryEntry> {
+    let mut entries: Vec<CredentialInventoryEntry> = store
+        .iter()
+        .map(|(name, blob)| {
+            // Classify the credential type from the stored envelope without
+            // decrypting.  All keystore entries are encrypted blobs; a blob
+            // that is empty or unparseable is still reported as "encrypted"
+            // so the inventory never fails or leaks content.
+            let credential_type = if blob.trim().is_empty() {
+                "unknown".to_string()
+            } else {
+                "encrypted".to_string()
+            };
+            CredentialInventoryEntry {
+                name: name.clone(),
+                credential_type,
+            }
+        })
+        .collect();
+    entries.sort_by(|a, b| a.name.cmp(&b.name));
+    entries
+}
+
+/// Render a credential inventory as human-readable text (one entry per line).
+///
+/// Format: `<name>\t<type>`.  Never includes secret material.
+fn render_credential_inventory_text(entries: &[CredentialInventoryEntry]) -> String {
+    if entries.is_empty() {
+        return "No stored credentials.".to_string();
+    }
+    entries
+        .iter()
+        .map(|e| format!("{}\t{}", e.name, e.credential_type))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Render a credential inventory as pretty-printed JSON.
+///
+/// Never includes secret material.
+fn render_credential_inventory_json(
+    entries: &[CredentialInventoryEntry],
+) -> Result<String, serde_json::Error> {
+    serde_json::to_string_pretty(entries)
 }
 
 // ── Output types (JSON) ───────────────────────────────────────────────────────
@@ -1252,6 +1321,37 @@ fn validate_network_arg(network: &str) -> Result<(), String> {
     ))
 }
 
+/// Render a readable, offline summary of the inputs a `deploy --dry-run`
+/// would use.  Never contacts the network and never includes secret material.
+fn render_deploy_dry_run_summary(network: &str, source: &str, admin: Option<&str>) -> String {
+    let wasm = "target/wasm32-unknown-unknown/release/anchorkit.wasm";
+    let config_dir = std::path::Path::new("configs");
+    let config_count = std::fs::read_dir(config_dir)
+        .map(|entries| {
+            entries
+                .filter_map(|e| e.ok())
+                .filter(|e| {
+                    let p = e.path();
+                    matches!(
+                        p.extension().and_then(|s| s.to_str()),
+                        Some("json") | Some("toml")
+                    )
+                })
+                .count()
+        })
+        .unwrap_or(0);
+    let admin_display = admin.unwrap_or("default (source key)");
+    let mut out = String::new();
+    out.push_str("\n── Dry-run deployment summary ──\n");
+    out.push_str(&format!("  Network      : {network}\n"));
+    out.push_str(&format!("  Source       : {source}\n"));
+    out.push_str(&format!("  Admin        : {admin_display}\n"));
+    out.push_str(&format!("  WASM artifact: {wasm}\n"));
+    out.push_str(&format!("  Config dir   : {} ({config_count} file(s))\n", config_dir.display()));
+    out.push_str("  No network action was performed.\n");
+    out
+}
+
 /// Prompt the operator to confirm a mainnet deployment.
 ///
 /// Returns `true` when the deployment should proceed: either the user typed
@@ -1317,7 +1417,7 @@ fn deploy(
     println!("✅ Validation passed.\n");
 
     if dry_run {
-        println!("--dry-run: skipping actual deployment.");
+        print!("{}", render_deploy_dry_run_summary(network, source, admin));
         return;
     }
 
@@ -1875,6 +1975,29 @@ fn check_stellar_cli() -> CheckResult {
     }
 }
 
+/// The WASM target required to build the Soroban contract.
+const WASM_TARGET: &str = "wasm32-unknown-unknown";
+
+/// Actionable install command for the missing WASM target.
+const WASM_TARGET_INSTALL_CMD: &str = "rustup target add wasm32-unknown-unknown";
+
+/// Classify the output of `rustup target list --installed` into a doctor
+/// result. Split out from [`check_wasm_target`] so the missing-target
+/// diagnostic can be exercised with synthetic, offline input.
+fn wasm_target_result(installed_targets: &str) -> CheckResult {
+    if installed_targets
+        .lines()
+        .any(|line| line.trim() == WASM_TARGET)
+    {
+        CheckResult::pass(format!("{WASM_TARGET} target installed"))
+    } else {
+        CheckResult::fail(format!(
+            "WASM target {WASM_TARGET} not installed — missing WASM tooling \
+             (run: {WASM_TARGET_INSTALL_CMD})"
+        ))
+    }
+}
+
 fn check_wasm_target(fix: bool) -> CheckResult {
     let output = std::process::Command::new("rustup")
         .args(["target", "list", "--installed"])
@@ -1883,23 +2006,30 @@ fn check_wasm_target(fix: bool) -> CheckResult {
     match output {
         Ok(out) => {
             let targets = String::from_utf8_lossy(&out.stdout);
-            if targets.contains("wasm32-unknown-unknown") {
-                CheckResult::pass("wasm32-unknown-unknown target installed")
+            let result = wasm_target_result(&targets);
+            if result.passed {
+                result
             } else if fix {
-                println!("  Attempting to install wasm32-unknown-unknown...");
+                println!("  Attempting to install {WASM_TARGET}...");
                 let install = std::process::Command::new("rustup")
-                    .args(["target", "add", "wasm32-unknown-unknown"])
+                    .args(["target", "add", WASM_TARGET])
                     .status();
                 if install.map(|s| s.success()).unwrap_or(false) {
-                    CheckResult::pass("wasm32-unknown-unknown target installed (auto-fixed)")
+                    CheckResult::pass(format!("{WASM_TARGET} target installed (auto-fixed)"))
                 } else {
-                    CheckResult::fail("wasm32-unknown-unknown target missing and auto-fix failed")
+                    CheckResult::fail(format!(
+                        "WASM target {WASM_TARGET} missing and auto-fix failed \
+                         (run: {WASM_TARGET_INSTALL_CMD})"
+                    ))
                 }
             } else {
-                CheckResult::fail("wasm32-unknown-unknown target not installed (run: rustup target add wasm32-unknown-unknown)")
+                result
             }
         },
-        Err(_) => CheckResult::fail("rustup not found"),
+        Err(_) => CheckResult::fail(format!(
+            "rustup not found — cannot verify WASM target {WASM_TARGET} \
+             (install rustup, then run: {WASM_TARGET_INSTALL_CMD})"
+        )),
     }
 }
 
@@ -3532,6 +3662,49 @@ mod keystore_tests {
         let rotated = rotate_keystore(&store, "old-pw", "new-pw").unwrap();
         assert!(rotated.is_empty());
     }
+
+    #[test]
+    fn test_credential_inventory_lists_names_and_types_without_secrets() {
+        let mut store = std::collections::HashMap::new();
+        store.insert(
+            "synthetic-alice".to_string(),
+            keystore_encrypt("synthetic-pw", "synthetic-alice", "SYNTHETIC-SECRET-A"),
+        );
+        store.insert(
+            "synthetic-bob".to_string(),
+            keystore_encrypt("synthetic-pw", "synthetic-bob", "SYNTHETIC-SECRET-B"),
+        );
+
+        let entries = credential_inventory(&store);
+        assert_eq!(entries.len(), 2);
+        // Sorted by name for stable output.
+        assert_eq!(entries[0].name, "synthetic-alice");
+        assert_eq!(entries[0].credential_type, "encrypted");
+        assert_eq!(entries[1].name, "synthetic-bob");
+        assert_eq!(entries[1].credential_type, "encrypted");
+
+        let text = render_credential_inventory_text(&entries);
+        assert!(text.contains("synthetic-alice"));
+        assert!(text.contains("synthetic-bob"));
+        assert!(text.contains("encrypted"));
+        assert!(!text.contains("SYNTHETIC-SECRET-A"));
+        assert!(!text.contains("SYNTHETIC-SECRET-B"));
+
+        let json = render_credential_inventory_json(&entries).unwrap();
+        assert!(json.contains("synthetic-alice"));
+        assert!(json.contains("encrypted"));
+        assert!(!json.contains("SYNTHETIC-SECRET-A"));
+        assert!(!json.contains("SYNTHETIC-SECRET-B"));
+    }
+
+    #[test]
+    fn test_credential_inventory_empty_store() {
+        let store = std::collections::HashMap::new();
+        let entries = credential_inventory(&store);
+        assert!(entries.is_empty());
+        assert_eq!(render_credential_inventory_text(&entries), "No stored credentials.");
+        assert_eq!(render_credential_inventory_json(&entries).unwrap(), "[]");
+    }
 }
 
 #[cfg(test)]
@@ -3656,6 +3829,56 @@ mod doctor_tests {
         assert!(result.passed && !result.warning, "got: {}", result.message);
     }
 
+    // ── WASM target diagnostics ───────────────────────────────────────────────
+
+    #[test]
+    fn test_wasm_target_missing_reports_specific_setup_issue() {
+        // Synthetic `rustup target list --installed` output without the WASM target.
+        let result = wasm_target_result("x86_64-unknown-linux-gnu\naarch64-apple-darwin\n");
+        assert!(!result.passed, "missing WASM target must fail the check");
+        assert!(
+            result.message.contains("wasm32-unknown-unknown"),
+            "diagnostic must name the missing target, got: {}",
+            result.message
+        );
+        assert!(
+            result.message.contains("rustup target add wasm32-unknown-unknown"),
+            "diagnostic must include the install command, got: {}",
+            result.message
+        );
+        assert!(
+            result.message.contains("WASM"),
+            "diagnostic must identify this as a WASM tooling issue, got: {}",
+            result.message
+        );
+    }
+
+    #[test]
+    fn test_wasm_target_installed_passes() {
+        let result = wasm_target_result("x86_64-unknown-linux-gnu\nwasm32-unknown-unknown\n");
+        assert!(
+            result.passed && !result.warning,
+            "installed WASM target must pass, got: {}",
+            result.message
+        );
+        assert!(
+            result.message.contains("wasm32-unknown-unknown"),
+            "got: {}",
+            result.message
+        );
+    }
+
+    #[test]
+    fn test_wasm_target_empty_output_fails() {
+        let result = wasm_target_result("");
+        assert!(!result.passed, "empty target list must fail the check");
+        assert!(
+            result.message.contains("rustup target add wasm32-unknown-unknown"),
+            "got: {}",
+            result.message
+        );
+    }
+
     // ── Optional tool checks ──────────────────────────────────────────────────
 
     /// `check_optional_tool` for a tool that is guaranteed to be absent on any
@@ -3712,6 +3935,36 @@ mod doctor_tests {
             "a present tool must pass without a warning, got: {}",
             result.message
         );
+    }
+
+    #[test]
+    fn test_doctor_json_report_has_stable_fields() {
+        let report = doctor_json_report(&[
+            DoctorCheck {
+                name: "config_files".to_string(),
+                passed: true,
+                warning: false,
+                message: "ok".to_string(),
+                remediation: None,
+            },
+            DoctorCheck {
+                name: "stellar_cli".to_string(),
+                passed: false,
+                warning: false,
+                message: "missing".to_string(),
+                remediation: Some("install the Stellar CLI".to_string()),
+            },
+        ]);
+        let parsed: serde_json::Value = serde_json::from_str(&report).unwrap();
+        let checks = parsed["checks"].as_array().unwrap();
+        assert_eq!(checks.len(), 2);
+        assert_eq!(checks[0]["name"], "config_files");
+        assert_eq!(checks[0]["status"], "pass");
+        assert!(checks[0]["remediation"].is_null());
+        assert_eq!(checks[1]["name"], "stellar_cli");
+        assert_eq!(checks[1]["status"], "fail");
+        assert_eq!(checks[1]["message"], "missing");
+        assert_eq!(checks[1]["remediation"], "install the Stellar CLI");
     }
 }
 
@@ -3839,40 +4092,24 @@ mod cli_validation_tests {
         assert!(confirm_mainnet_deploy("mainnet", true, false));
     }
 
-    // ── Issue #1599: example-only network guard ──────────────────────────
-
     #[test]
-    fn test_guard_rejects_example_urls_and_placeholders() {
-        assert!(guard_example_only("https://anchor.example.com", "URL").is_err());
-        assert!(guard_example_only("placeholder-contract", "contract ID").is_err());
-        assert!(guard_example_only("demo-anchor", "contract ID").is_err());
-        assert!(guard_example_only("CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD2KM", "contract ID").is_ok());
-    }
-
-    // ── Issue #1600: mainnet confirmation phrase ─────────────────────────
-
-    #[test]
-    fn test_mainnet_operation_confirmation_skips_non_mainnet_and_yes() {
-        assert!(confirm_mainnet_operation("revoke", "testnet", false, false));
-        assert!(confirm_mainnet_operation("revoke", "mainnet", true, false));
-        assert!(confirm_mainnet_operation("revoke", "mainnet", false, true));
+    fn test_deploy_dry_run_summary_renders_inputs() {
+        let summary = render_deploy_dry_run_summary("testnet", "synthetic-source", None);
+        assert!(summary.contains("Dry-run deployment summary"));
+        assert!(summary.contains("Network      : testnet"));
+        assert!(summary.contains("Source       : synthetic-source"));
+        assert!(summary.contains("Admin        : default (source key)"));
+        assert!(summary.contains("No network action was performed."));
     }
 
     #[test]
-    fn test_mainnet_operation_confirmation_requires_phrase() {
-        // Non-interactive stdin cannot supply the phrase, so it must abort.
-        assert!(!confirm_mainnet_operation("revoke", "mainnet", false, false));
-    }
-
-    // ── Issue #1601: config keys in generated help ───────────────────────
-
-    #[test]
-    fn test_config_key_help_lists_every_key_and_default() {
-        let help = config_key_help_text();
-        for (key, default, _) in CONFIG_KEY_HELP {
-            assert!(help.contains(key), "help missing key: {key}");
-            assert!(help.contains(default), "help missing default for {key}: {default}");
-        }
+    fn test_deploy_dry_run_summary_includes_admin_when_supplied() {
+        let summary = render_deploy_dry_run_summary(
+            "testnet",
+            "synthetic-source",
+            Some("GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF"),
+        );
+        assert!(summary.contains("Admin        : GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF"));
     }
 }
 

@@ -136,6 +136,30 @@ environment variable or from your CI secret store instead, as described in the
 Do not paste real credentials into an issue, a pull request, or a validation
 log while you troubleshoot. Redact them first.
 
+### Environment variable conflicts
+
+Some settings can be supplied either as a command-line value or through an
+environment variable. When both are present and they disagree, the tool does
+not silently pick one. It emits a diagnostic that names the setting and states
+which source is effective, so the result is never ambiguous.
+
+Precedence rules:
+
+- A command-line value takes precedence over an environment variable.
+- When both are set to the same value, no conflict diagnostic is emitted.
+- When only one source is set, that source is used and no diagnostic is
+  emitted.
+
+Example diagnostic:
+
+```
+WARNING: <setting>: command-line value differs from environment variable; using command-line value
+```
+
+To resolve a conflict, either remove the environment variable, or pass the
+command-line value you intend to use. The diagnostic is informational and does
+not change the exit code.
+
 ### Runtime reloads
 
 When a long-running process reloads a config file with `RuntimeConfigManager`,

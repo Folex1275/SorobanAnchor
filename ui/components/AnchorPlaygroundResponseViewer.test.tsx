@@ -8,6 +8,8 @@ const mockResponse: ResponseState = { data: { token: "abc" }, status: 200, time:
 const mockHistory: HistoryEntry[] = [
   { id: "h1", time: "12:00:00", sep: "SEP-1", endpoint: "/.well-known/stellar.toml", method: "GET", status: 200, success: true },
 ];
+// Synthetic empty-response fixture: no real credentials or identifiers.
+const emptyResponseFixture = { response: null, error: null, history: [], copied: false };
 
 describe("AnchorPlaygroundResponseViewer", () => {
   const onCopy = jest.fn();
@@ -55,5 +57,15 @@ describe("AnchorPlaygroundResponseViewer", () => {
     render(<AnchorPlaygroundResponseViewer {...defaults} />);
     fireEvent.click(screen.getByTestId("tab-history"));
     expect(screen.getByText("No requests yet")).toBeInTheDocument();
+  });
+
+  it("matches snapshot for empty API response state", () => {
+    const { container } = render(
+      <AnchorPlaygroundResponseViewer {...defaults} {...emptyResponseFixture} />
+    );
+    const emptyState = screen.getByTestId("response-empty");
+    expect(emptyState).toBeInTheDocument();
+    expect(emptyState).toHaveTextContent(/no response/i);
+    expect(container.firstChild).toMatchSnapshot();
   });
 });

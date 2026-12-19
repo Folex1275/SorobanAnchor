@@ -331,6 +331,72 @@ mod tests {
         );
     }
 
+    /// Every terminal state must reject a transition to *every* other state
+    /// with `FromTerminal`, regardless of whether the target is otherwise
+    /// reachable from a non-terminal state.
+    #[test]
+    fn test_terminal_states_reject_all_non_same_targets() {
+        let all_states = [
+            SessionState::Created,
+            SessionState::Active,
+            SessionState::Exhausted,
+            SessionState::Closed,
+            SessionState::Expired,
+        ];
+        let terminals = [SessionState::Closed, SessionState::Expired];
+        for from in terminals {
+            for to in all_states {
+                if from == to {
+                    continue;
+                }
+                assert_eq!(
+                    validate_transition(from, to),
+                    Err(SessionTransitionError::FromTerminal),
+                    "terminal state {from:?} → {to:?} should be FromTerminal"
+                );
+            }
+        }
+    }
+
+    /// Same-state transitions are rejected with `SameState` for every state,
+    /// including terminal ones (checked before the terminal guard).
+    #[test]
+    fn test_same_state_rejected_for_all_states() {
+        let all_states = [
+            SessionState::Created,
+            SessionState::Active,
+            SessionState::Exhausted,
+            SessionState::Closed,
+            SessionState::Expired,
+        ];
+        for state in all_states {
+            assert_eq!(
+                validate_transition(state, state),
+                Err(SessionTransitionError::SameState),
+                "{state:?} → {state:?} should be SameState"
+            );
+        }
+    }
+
+    /// Illegal non-terminal pairs must be rejected with `IllegalTransition`
+    /// (not `FromTerminal`, since neither endpoint is terminal).
+    #[test]
+    fn test_illegal_non_terminal_pairs() {
+        let illegal = [
+            (SessionState::Exhausted, SessionState::Active),
+            (SessionState::Exhausted, SessionState::Created),
+            (SessionState::Active, SessionState::Created),
+            (SessionState::Created, SessionState::Created),
+        ];
+        for (from, to) in illegal {
+            assert_eq!(
+                validate_transition(from, to),
+                Err(SessionTransitionError::IllegalTransition),
+                "{from:?} → {to:?} should be IllegalTransition"
+            );
+        }
+    }
+
     #[test]
     fn test_created_cannot_skip_to_expired_directly_via_is_legal() {
         // Created → Expired is allowed (time-driven), but Active → Created is not.

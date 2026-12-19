@@ -97,7 +97,12 @@ export function AnchorPlaygroundResponseViewer({ response, error, history, copie
               {JSON.stringify(response.data, null, 2)}
             </pre>
           ) : (
-            <div data-testid="response-empty" style={{ fontSize: 11, color: "#2a3d5a", padding: "20px 0", textAlign: "center" }}>
+            <div
+              data-testid="response-empty"
+              role="status"
+              aria-live="polite"
+              style={{ fontSize: 11, color: "#2a3d5a", padding: "20px 0", textAlign: "center" }}
+            >
               Send a request to see the response
             </div>
           )}

@@ -333,6 +333,81 @@ function TreeNode({
       ? (value as JsonArray).map((v, i) => [i, v])
       : Object.entries(value as JsonObject);
 
+  // Empty container: render a stable, accessible empty-state indicator
+  if (entries.length === 0) {
+    const emptyLabel = type === "array" ? "Empty array" : "Empty object";
+    return (
+      <div
+        role="status"
+        aria-label={emptyLabel}
+        data-empty-state={type}
+        style={{
+          display: "flex",
+          alignItems: "flex-start",
+          minHeight: 22,
+          borderLeft: "2px solid transparent",
+        }}
+      >
+        <div
+          style={{
+            width: 44,
+            flexShrink: 0,
+            textAlign: "right",
+            paddingRight: 12,
+            fontFamily: "monospace",
+            fontSize: 10,
+            color: t.lineNum,
+            lineHeight: "22px",
+            userSelect: "none",
+            background: t.gutter,
+          }}
+        >
+          {lineNum}
+        </div>
+        <div
+          style={{
+            flex: 1,
+            paddingLeft: indent + 4,
+            paddingRight: 12,
+            lineHeight: "22px",
+            fontFamily: "'Fira Code', 'Cascadia Code', monospace",
+            fontSize: 12,
+            display: "flex",
+            alignItems: "center",
+            gap: 6,
+          }}
+        >
+          {keyStr !== null && (
+            <span style={{ color: t.key }}>
+              {search
+                ? highlight(`"${keyStr}"`, search, t.matchBg, t.matchText)
+                : `"${keyStr}"`}
+              <span style={{ color: t.punct }}>: </span>
+            </span>
+          )}
+          <span style={{ color: t.punct }}>
+            {bracket[0]}
+            {bracket[1]}
+            {comma}
+          </span>
+          <span
+            style={{
+              fontFamily: "monospace",
+              fontSize: 10,
+              padding: "1px 7px",
+              borderRadius: 10,
+              background: t.accentDim,
+              color: t.accent,
+              letterSpacing: "0.04em",
+            }}
+          >
+            {emptyLabel}
+          </span>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div>
       {/* Opening line */}
@@ -1123,6 +1198,28 @@ const DEMO_PAYLOADS: Array<{
       request_id: "req_9f2c1a4e8b3d",
       timestamp: "2024-01-15T14:22:11.000Z",
     },
+  },
+  {
+    label: "Empty Response",
+    tag: "EMPTY",
+    tagColor: "#6b7280",
+    title: "GET /sep24/info",
+    subtitle: "empty object response",
+    status: 200,
+    responseTime: 12,
+    theme: "arctic",
+    data: {},
+  },
+  {
+    label: "Empty List",
+    tag: "EMPTY[]",
+    tagColor: "#6b7280",
+    title: "GET /transactions",
+    subtitle: "empty array response",
+    status: 200,
+    responseTime: 9,
+    theme: "forest",
+    data: [],
   },
   {
     label: "KYC Status",
