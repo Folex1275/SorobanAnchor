@@ -296,6 +296,128 @@ fn secure_read_file(path: &str) -> Result<String, std::io::Error> {
     std::fs::read_to_string(path)
 }
 
+// ── Offline diagnostics redaction ─────────────────────────────────────────────
+//
+// Validation output must never echo credential fields or proxy passwords into
+// terminals or CI logs.  These helpers centralize redaction so every offline
+// diagnostic path (text and JSON) masks secret material before emitting it.
+
+/// Placeholder substituted for any redacted value.
+const REDACTED_PLACEHOLDER: &str = "[REDACTED]";
+
+/// Returns `true` when a field name looks like it carries credential material.
+///
+/// Matching is case-insensitive and substring-based so that variants such as
+/// `secret_key`, `apiKey`, `proxy_password`, or `auth_token` are all caught.
+fn is_sensitive_field_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    const SENSITIVE_MARKERS: &[&str] = &[
+        "secret",
+        "password",
+        "passwd",
+        "token",
+        "api_key",
+        "apikey",
+        "private_key",
+        "privatekey",
+        "credential",
+        "passphrase",
+    ];
+    SENSITIVE_MARKERS.iter().any(|m| lower.contains(m))
+}
+
+/// Mask the password component of a proxy URL (or any URL with userinfo).
+///
+/// `http://user:supersecret@proxy.example.com:3128` becomes
+/// `http://user:[REDACTED]@proxy.example.com:3128`.  Inputs that do not parse
+/// as URLs, or that carry no password, are returned unchanged.
+fn redact_url_password(input: &str) -> String {
+    match url::Url::parse(input) {
+        Ok(mut parsed) => {
+            if parsed.password().is_some() {
+                let _ = parsed.set_password(Some(REDACTED_PLACEHOLDER));
+            }
+            parsed.to_string()
+        },
+        Err(_) => input.to_string(),
+    }
+}
+
+/// Recursively redact credential-like fields in a JSON value.
+///
+/// Object keys matching [`is_sensitive_field_name`] have their values replaced
+/// with `[REDACTED]`.  String values that look like URLs with embedded
+/// passwords are masked via [`redact_url_password`].
+fn redact_json_value(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::Object(map) => {
+            for (key, val) in map.iter_mut() {
+                if is_sensitive_field_name(key) {
+                    *val = serde_json::Value::String(REDACTED_PLACEHOLDER.to_string());
+                } else {
+                    redact_json_value(val);
+                }
+            }
+        },
+        serde_json::Value::Array(items) => {
+            for item in items.iter_mut() {
+                redact_json_value(item);
+            }
+        },
+        serde_json::Value::String(s) => {
+            if s.contains("://") && s.contains('@') {
+                *s = redact_url_password(s);
+            }
+        },
+        _ => {},
+    }
+}
+
+/// Redact credential-like fields from a JSON diagnostic payload, returning a
+/// new value suitable for serialization to stdout/stderr.
+fn redact_diagnostics_json(value: &serde_json::Value) -> serde_json::Value {
+    let mut cloned = value.clone();
+    redact_json_value(&mut cloned);
+    cloned
+}
+
+/// Redact credential-like `key = value` / `key: value` pairs from free-form
+/// diagnostic text, and mask proxy URL passwords.
+fn redact_diagnostics_text(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for line in text.split_inclusive('\n') {
+        let (body, newline) = match line.strip_suffix('\n') {
+            Some(b) => (b, "\n"),
+            None => (line, ""),
+        };
+        let trimmed = body.trim_start();
+        let indent = &body[..body.len() - trimmed.len()];
+        let separator = trimmed.find(['=', ':']);
+        match separator {
+            Some(idx) => {
+                let key = trimmed[..idx].trim().trim_matches('"').trim_matches('\'');
+                if is_sensitive_field_name(key) {
+                    out.push_str(indent);
+                    out.push_str(&trimmed[..idx]);
+                    out.push_str(&trimmed[idx..idx + 1]);
+                    out.push(' ');
+                    out.push_str(REDACTED_PLACEHOLDER);
+                    out.push_str(newline);
+                    continue;
+                }
+            },
+            None => {},
+        }
+        if body.contains("://") && body.contains('@') {
+            out.push_str(&redact_url_password(body));
+        } else {
+            out.push_str(body);
+        }
+        out.push_str(newline);
+    }
+    out
+}
+
 fn load_network_profiles() -> Vec<NetworkProfile> {
     let (profiles, errors) = load_network_profiles_with_diagnostics();
     for err in &errors {

@@ -450,7 +450,8 @@ pub fn parse_runtime_config_str(
         ConfigFormat::Toml => {
             // Parse TOML then round-trip through JSON so the schema validator
             // always operates on a serde_json::Value regardless of input format.
-            let toml_value: toml::Value = toml::from_str(input).map_err(|e| e.to_string())?;
+            let toml_value: toml::Value = toml::from_str(input)
+                .map_err(|e| format_toml_parse_error(input, &e))?;
             serde_json::to_value(toml_value).map_err(|e| e.to_string())?
         },
     };
@@ -464,6 +465,70 @@ pub fn parse_runtime_config_str(
     // Step 4: cross-field semantic validation (referential integrity, etc.).
     validate_runtime_config(&config)?;
     Ok(config)
+}
+
+/// Enrich a TOML parse error with the section (and, where applicable, the
+/// asset or attestor name) responsible for the failure.
+///
+/// The TOML parser reports a line/column span; we map that span back to the
+/// nearest preceding `[section]` / `[[array]]` header and, when the section
+/// carries an identifying `name` or `asset` key, include it so operators can
+/// locate the offending entry without counting lines by hand. The original
+/// parser message is preserved verbatim so existing error contracts hold.
+fn format_toml_parse_error(input: &str, err: &toml::de::Error) -> String {
+    let base = err.to_string();
+    let Some(span) = err.span() else {
+        return base;
+    };
+    let offset = span.start.min(input.len());
+    let prefix = &input[..offset];
+
+    // Walk backwards through the lines preceding the error to find the most
+    // recent table header, e.g. `[proxy]` or `[[attestors.registry]]`.
+    let mut section: Option<&str> = None;
+    let mut section_start = 0usize;
+    let mut cursor = 0usize;
+    for line in prefix.split_inclusive('\n') {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with('[') {
+            if let Some(end) = trimmed.find(']') {
+                let inner = trimmed[1..end].trim_matches(|c| c == '[' || c == ']').trim();
+                if !inner.is_empty() {
+                    section = Some(inner);
+                    section_start = cursor + line.len();
+                }
+            }
+        }
+        cursor += line.len();
+    }
+
+    let Some(section) = section else {
+        return base;
+    };
+
+    // Look for an identifying key (`name` or `asset`) within the section body
+    // up to the error location so the diagnostic can name the offending entry.
+    let body = &input[section_start..offset];
+    let mut identifier: Option<String> = None;
+    for line in body.lines() {
+        let trimmed = line.trim();
+        for key in ["name", "asset"] {
+            if let Some(rest) = trimmed.strip_prefix(key) {
+                let rest = rest.trim_start();
+                if let Some(rest) = rest.strip_prefix('=') {
+                    let value = rest.trim().trim_matches('"').trim_matches('\'');
+                    if !value.is_empty() {
+                        identifier = Some(value.to_string());
+                    }
+                }
+            }
+        }
+    }
+
+    match identifier {
+        Some(id) => format!("{base} (in section [{section}], entry '{id}')"),
+        None => format!("{base} (in section [{section}])"),
+    }
 }
 
 /// Validate a `serde_json::Value` against the embedded `config_schema.json`.
@@ -594,6 +659,69 @@ pub fn load_runtime_config_file(path: impl AsRef<Path>) -> Result<RuntimeConfig,
     let input = fs::read_to_string(path).map_err(|err| err.to_string())?;
     let format = ConfigFormat::from_path(path)?;
     parse_runtime_config_str(&input, format)
+}
+
+/// A configuration value paired with the file that supplied it.
+///
+/// Used by [`load_merged_runtime_config_files`] so validation reports can
+/// identify which file is responsible for each effective value when several
+/// configuration sources are merged together.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ConfigOrigin {
+    /// Dotted path of the effective value (e.g. `contract.name`).
+    pub path: String,
+    /// File that supplied the effective value.
+    pub source: String,
+}
+
+/// Load and merge several configuration files, later files overriding earlier
+/// ones, and record the origin of every effective top-level value.
+///
+/// The merged document is validated exactly like a single-file config, so
+/// existing error contracts are preserved. The returned origin map lets
+/// validation reports point at the file responsible for each effective value.
+#[cfg(feature = "std")]
+pub fn load_merged_runtime_config_files(
+    paths: &[impl AsRef<Path>],
+) -> Result<(RuntimeConfig, Vec<ConfigOrigin>), String> {
+    let mut merged = serde_json::Map::new();
+    let mut origins: BTreeMap<String, String> = BTreeMap::new();
+
+    for path in paths {
+        let path = path.as_ref();
+        if path.as_os_str().is_empty() {
+            return Err("config path must not be blank".to_string());
+        }
+        let input = fs::read_to_string(path).map_err(|err| err.to_string())?;
+        let format = ConfigFormat::from_path(path)?;
+        let value: serde_json::Value = match format {
+            ConfigFormat::Json => serde_json::from_str(&input).map_err(|e| e.to_string())?,
+            ConfigFormat::Toml => {
+                let toml_value: toml::Value =
+                    toml::from_str(&input).map_err(|e| format_toml_parse_error(&input, &e))?;
+                serde_json::to_value(toml_value).map_err(|e| e.to_string())?
+            },
+        };
+        let source = path.display().to_string();
+        if let serde_json::Value::Object(map) = value {
+            for (key, entry) in map {
+                origins.insert(key.clone(), source.clone());
+                merged.insert(key, entry);
+            }
+        }
+    }
+
+    let merged_value = serde_json::Value::Object(merged);
+    validate_against_schema(&merged_value)?;
+    let config: RuntimeConfig =
+        serde_json::from_value(merged_value).map_err(|e| e.to_string())?;
+    validate_runtime_config(&config)?;
+
+    let origin_list = origins
+        .into_iter()
+        .map(|(path, source)| ConfigOrigin { path, source })
+        .collect();
+    Ok((config, origin_list))
 }
 
 /// Thread-safe runtime configuration holder supporting hot-reload.
