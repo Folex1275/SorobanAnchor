@@ -547,6 +547,72 @@ fn passphrase(network: &str) -> &'static str {
     }
 }
 
+/// Issue #1599: Example-only network guard.
+///
+/// Placeholder contract IDs and example URLs (e.g. `example.com`, `demo`,
+/// `placeholder`, `test` patterns) must never reach live network operations.
+/// Returns `Err(diagnostic)` when the value looks synthetic.
+fn guard_example_only(value: &str, label: &str) -> Result<(), String> {
+    let lower = value.trim().to_ascii_lowercase();
+    if lower.is_empty() {
+        return Ok(());
+    }
+    let markers = [
+        "example.com",
+        "example.org",
+        "example.net",
+        "placeholder",
+        "your-contract-id",
+        "your_contract_id",
+        "contract-id-here",
+        "demo",
+    ];
+    for marker in markers {
+        if lower.contains(marker) {
+            return Err(format!(
+                "{label} '{value}' looks like an example/placeholder value and cannot be used for live network operations"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Issue #1599: Run the example-only guard over a contract ID and optional URL,
+/// exiting with the established exit code (1) and a clear diagnostic on failure.
+fn require_live_target(contract_id: Option<&str>, url: Option<&str>) {
+    if let Some(id) = contract_id {
+        if let Err(e) = guard_example_only(id, "contract ID") {
+            eprintln!("error: {e}");
+            std::process::exit(1);
+        }
+    }
+    if let Some(u) = url {
+        if let Err(e) = guard_example_only(u, "URL") {
+            eprintln!("error: {e}");
+            std::process::exit(1);
+        }
+    }
+}
+
+/// Issue #1600: Require an operation-specific confirmation phrase for
+/// state-changing mainnet operations.  Returns `true` when the operator typed
+/// the exact phrase (case-insensitive) or when `--yes` / `--no-interactive`
+/// was supplied.
+fn confirm_mainnet_operation(operation: &str, network: &str, yes: bool, no_interactive: bool) -> bool {
+    if network != "mainnet" || yes || no_interactive {
+        return true;
+    }
+    let phrase = format!("CONFIRM {} MAINNET", operation.to_ascii_uppercase());
+    eprint!("⚠️  You are about to run '{operation}' on MAINNET. Type '{phrase}' to continue: ");
+    use std::io::Write;
+    let _ = std::io::stderr().flush();
+    let mut input = String::new();
+    if std::io::stdin().read_line(&mut input).is_err() {
+        return false;
+    }
+    input.trim().eq_ignore_ascii_case(&phrase)
+}
+
 fn stellar_invoke(
     contract_id: &str,
     // SECURITY: `source` is a Stellar secret key passed to the Stellar CLI via
@@ -558,6 +624,7 @@ fn stellar_invoke(
     network: &str,
     fn_args: &[&str],
 ) -> String {
+    require_live_target(Some(contract_id), None);
     let url = rpc_url_for(network);
     let phrase = passphrase_for(network);
     let source: &str = source; // coerce &SecretKey → &str for uniform array element type
@@ -588,8 +655,31 @@ fn revoke_output(address: &str) -> serde_json::Value {
 
 // ── CLI definition ────────────────────────────────────────────────────────────
 
+/// Issue #1601: Configuration keys documented in generated CLI help.
+///
+/// Each entry is `(key, default_value, description)`.  Kept in one place so
+/// the help text and tests stay in sync with the config surface.
+const CONFIG_KEY_HELP: &[(&str, &str, &str)] = &[
+    ("contract.name", "(none)", "Anchor contract name"),
+    ("contract.version", "(none)", "Anchor contract version"),
+    ("contract.network", "testnet", "Target Stellar network"),
+    ("attestors.registry", "[]", "List of registered attestors"),
+    ("operations", "[]", "Configured anchor operations"),
+    ("rate_limits", "{}", "Per-attestor rate limit settings"),
+    ("proxy_url", "(none)", "Optional HTTP proxy URL"),
+    ("no_proxy", "(none)", "Comma-separated proxy bypass list"),
+];
+
+fn config_key_help_text() -> String {
+    let mut out = String::from("Configuration keys:\n");
+    for (key, default, desc) in CONFIG_KEY_HELP {
+        out.push_str(&format!("  {key} (default: {default}) — {desc}\n"));
+    }
+    out
+}
+
 #[derive(Parser)]
-#[command(name = "anchorkit", about = "SorobanAnchor CLI")]
+#[command(name = "anchorkit", about = "SorobanAnchor CLI", after_help = config_key_help_text())]
 struct Cli {
     /// Contract ID to invoke (or set ANCHOR_CONTRACT_ID)
     #[arg(long, global = true, env = "ANCHOR_CONTRACT_ID")]
@@ -858,6 +948,9 @@ Examples:
         /// Path to a specific config file (validates all in configs/ when omitted)
         #[arg(long)]
         config: Option<String>,
+        /// Named config profile to validate (reported in text and JSON output)
+        #[arg(long)]
+        profile: Option<String>,
     },
     /// Simulate a named workflow without network access
     #[command(after_help = "\
@@ -1309,6 +1402,10 @@ fn deploy(
     if !dry_run && !confirm_mainnet_deploy(network, yes, no_interactive) {
         eprintln!("Aborted: mainnet deployment not confirmed.");
         eprintln!("hint: re-run with --yes to skip this prompt in scripted/CI environments.");
+        std::process::exit(1);
+    }
+    if !dry_run && !confirm_mainnet_operation("deploy", network, yes, no_interactive) {
+        eprintln!("Aborted: mainnet deployment confirmation phrase not matched.");
         std::process::exit(1);
     }
 
