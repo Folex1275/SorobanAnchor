@@ -956,4 +956,90 @@ mod tests {
         assert!(ProvenanceRecord::root("svc", "", 42).is_err());
         assert!(ProvenanceRecord::root("svc", "\n", 42).is_err());
     }
+
+    // ── Missing source metadata ───────────────────────────────────────────
+
+    /// Headers without an origin-service header carry no source metadata and
+    /// must be rejected rather than producing an unattributable record.
+    #[test]
+    fn from_headers_missing_origin_returns_none() {
+        let headers = alloc::vec![
+            (
+                PROVENANCE_ID_HEADER.to_string(),
+                "0123456789abcdef0123456789abcdef".to_string()
+            ),
+            (DEPTH_HEADER.to_string(), "0".to_string()),
+        ];
+        assert!(
+            ProvenanceRecord::from_headers(&headers).is_none(),
+            "missing origin-service header must be rejected"
+        );
+    }
+
+    /// An empty origin-service header value is also missing source metadata.
+    #[test]
+    fn from_headers_empty_origin_returns_none() {
+        let headers = alloc::vec![
+            (
+                PROVENANCE_ID_HEADER.to_string(),
+                "0123456789abcdef0123456789abcdef".to_string()
+            ),
+            (ORIGIN_HEADER.to_string(), String::new()),
+        ];
+        assert!(
+            ProvenanceRecord::from_headers(&headers).is_none(),
+            "empty origin-service header must be rejected"
+        );
+    }
+
+    /// Headers without a provenance ID header cannot identify the request.
+    #[test]
+    fn from_headers_missing_provenance_id_returns_none() {
+        let headers = alloc::vec![
+            (ORIGIN_HEADER.to_string(), "svc".to_string()),
+            (OPERATION_HEADER.to_string(), "op".to_string()),
+            (DEPTH_HEADER.to_string(), "0".to_string()),
+        ];
+        assert!(
+            ProvenanceRecord::from_headers(&headers).is_none(),
+            "missing provenance ID header must be rejected"
+        );
+    }
+
+    /// root_with_id rejects an empty or whitespace-only actor just like root.
+    #[test]
+    fn root_with_id_rejects_empty_actor() {
+        assert_eq!(
+            ProvenanceRecord::root_with_id("some-id", "", "op", 0),
+            Err(ProvenanceError::EmptyActor),
+        );
+        assert_eq!(
+            ProvenanceRecord::root_with_id("some-id", "   ", "op", 0),
+            Err(ProvenanceError::EmptyActor),
+        );
+    }
+
+    /// A record parsed from minimal headers (no optional metadata) degrades
+    /// consistently: depth 0, no parent, no metadata, no operation.
+    #[test]
+    fn from_headers_without_optional_metadata_yields_degraded_record() {
+        let headers = alloc::vec![
+            (
+                PROVENANCE_ID_HEADER.to_string(),
+                "0123456789abcdef0123456789abcdef".to_string()
+            ),
+            (ORIGIN_HEADER.to_string(), "svc".to_string()),
+        ];
+        let parsed = ProvenanceRecord::from_headers(&headers).unwrap();
+
+        assert_eq!(parsed.request_id(), "0123456789abcdef0123456789abcdef");
+        assert_eq!(parsed.origin_service(), "svc");
+        assert!(parsed.is_root());
+        assert!(parsed.parent_id().is_none());
+        assert_eq!(parsed.depth(), 0);
+        assert!(parsed.ancestors().is_empty());
+        assert!(parsed.operation().is_none());
+        assert!(parsed.metadata().is_none());
+        assert_eq!(parsed.created_at(), 0);
+    }
 }

@@ -1778,6 +1778,29 @@ fn check_stellar_cli() -> CheckResult {
     }
 }
 
+/// The WASM target required to build the Soroban contract.
+const WASM_TARGET: &str = "wasm32-unknown-unknown";
+
+/// Actionable install command for the missing WASM target.
+const WASM_TARGET_INSTALL_CMD: &str = "rustup target add wasm32-unknown-unknown";
+
+/// Classify the output of `rustup target list --installed` into a doctor
+/// result. Split out from [`check_wasm_target`] so the missing-target
+/// diagnostic can be exercised with synthetic, offline input.
+fn wasm_target_result(installed_targets: &str) -> CheckResult {
+    if installed_targets
+        .lines()
+        .any(|line| line.trim() == WASM_TARGET)
+    {
+        CheckResult::pass(format!("{WASM_TARGET} target installed"))
+    } else {
+        CheckResult::fail(format!(
+            "WASM target {WASM_TARGET} not installed — missing WASM tooling \
+             (run: {WASM_TARGET_INSTALL_CMD})"
+        ))
+    }
+}
+
 fn check_wasm_target(fix: bool) -> CheckResult {
     let output = std::process::Command::new("rustup")
         .args(["target", "list", "--installed"])
@@ -1786,23 +1809,30 @@ fn check_wasm_target(fix: bool) -> CheckResult {
     match output {
         Ok(out) => {
             let targets = String::from_utf8_lossy(&out.stdout);
-            if targets.contains("wasm32-unknown-unknown") {
-                CheckResult::pass("wasm32-unknown-unknown target installed")
+            let result = wasm_target_result(&targets);
+            if result.passed {
+                result
             } else if fix {
-                println!("  Attempting to install wasm32-unknown-unknown...");
+                println!("  Attempting to install {WASM_TARGET}...");
                 let install = std::process::Command::new("rustup")
-                    .args(["target", "add", "wasm32-unknown-unknown"])
+                    .args(["target", "add", WASM_TARGET])
                     .status();
                 if install.map(|s| s.success()).unwrap_or(false) {
-                    CheckResult::pass("wasm32-unknown-unknown target installed (auto-fixed)")
+                    CheckResult::pass(format!("{WASM_TARGET} target installed (auto-fixed)"))
                 } else {
-                    CheckResult::fail("wasm32-unknown-unknown target missing and auto-fix failed")
+                    CheckResult::fail(format!(
+                        "WASM target {WASM_TARGET} missing and auto-fix failed \
+                         (run: {WASM_TARGET_INSTALL_CMD})"
+                    ))
                 }
             } else {
-                CheckResult::fail("wasm32-unknown-unknown target not installed (run: rustup target add wasm32-unknown-unknown)")
+                result
             }
         },
-        Err(_) => CheckResult::fail("rustup not found"),
+        Err(_) => CheckResult::fail(format!(
+            "rustup not found — cannot verify WASM target {WASM_TARGET} \
+             (install rustup, then run: {WASM_TARGET_INSTALL_CMD})"
+        )),
     }
 }
 
@@ -3557,6 +3587,56 @@ mod doctor_tests {
         // rustc it invokes) are necessarily on PATH.
         let result = check_required_dependencies();
         assert!(result.passed && !result.warning, "got: {}", result.message);
+    }
+
+    // ── WASM target diagnostics ───────────────────────────────────────────────
+
+    #[test]
+    fn test_wasm_target_missing_reports_specific_setup_issue() {
+        // Synthetic `rustup target list --installed` output without the WASM target.
+        let result = wasm_target_result("x86_64-unknown-linux-gnu\naarch64-apple-darwin\n");
+        assert!(!result.passed, "missing WASM target must fail the check");
+        assert!(
+            result.message.contains("wasm32-unknown-unknown"),
+            "diagnostic must name the missing target, got: {}",
+            result.message
+        );
+        assert!(
+            result.message.contains("rustup target add wasm32-unknown-unknown"),
+            "diagnostic must include the install command, got: {}",
+            result.message
+        );
+        assert!(
+            result.message.contains("WASM"),
+            "diagnostic must identify this as a WASM tooling issue, got: {}",
+            result.message
+        );
+    }
+
+    #[test]
+    fn test_wasm_target_installed_passes() {
+        let result = wasm_target_result("x86_64-unknown-linux-gnu\nwasm32-unknown-unknown\n");
+        assert!(
+            result.passed && !result.warning,
+            "installed WASM target must pass, got: {}",
+            result.message
+        );
+        assert!(
+            result.message.contains("wasm32-unknown-unknown"),
+            "got: {}",
+            result.message
+        );
+    }
+
+    #[test]
+    fn test_wasm_target_empty_output_fails() {
+        let result = wasm_target_result("");
+        assert!(!result.passed, "empty target list must fail the check");
+        assert!(
+            result.message.contains("rustup target add wasm32-unknown-unknown"),
+            "got: {}",
+            result.message
+        );
     }
 
     // ── Optional tool checks ──────────────────────────────────────────────────
