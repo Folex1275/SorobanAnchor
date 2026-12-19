@@ -927,6 +927,72 @@ enum CredentialsAction {
     Rotate,
 }
 
+/// A single credential-store inventory entry.
+///
+/// Contains only non-secret metadata: the credential name and its type.
+/// Secret material is never loaded or represented here.
+#[derive(Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
+struct CredentialInventoryEntry {
+    name: String,
+    #[serde(rename = "type")]
+    credential_type: String,
+}
+
+/// Build a read-only credential inventory from the keystore map.
+///
+/// The keystore stores each credential as an encrypted blob keyed by name.
+/// This helper enumerates only the names and classifies each entry's type
+/// from the stored envelope (e.g. `"encrypted"`), never decrypting or
+/// exposing secret values.  Entries are returned sorted by name for stable
+/// output.
+fn credential_inventory(
+    store: &std::collections::HashMap<String, String>,
+) -> Vec<CredentialInventoryEntry> {
+    let mut entries: Vec<CredentialInventoryEntry> = store
+        .iter()
+        .map(|(name, blob)| {
+            // Classify the credential type from the stored envelope without
+            // decrypting.  All keystore entries are encrypted blobs; a blob
+            // that is empty or unparseable is still reported as "encrypted"
+            // so the inventory never fails or leaks content.
+            let credential_type = if blob.trim().is_empty() {
+                "unknown".to_string()
+            } else {
+                "encrypted".to_string()
+            };
+            CredentialInventoryEntry {
+                name: name.clone(),
+                credential_type,
+            }
+        })
+        .collect();
+    entries.sort_by(|a, b| a.name.cmp(&b.name));
+    entries
+}
+
+/// Render a credential inventory as human-readable text (one entry per line).
+///
+/// Format: `<name>\t<type>`.  Never includes secret material.
+fn render_credential_inventory_text(entries: &[CredentialInventoryEntry]) -> String {
+    if entries.is_empty() {
+        return "No stored credentials.".to_string();
+    }
+    entries
+        .iter()
+        .map(|e| format!("{}\t{}", e.name, e.credential_type))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Render a credential inventory as pretty-printed JSON.
+///
+/// Never includes secret material.
+fn render_credential_inventory_json(
+    entries: &[CredentialInventoryEntry],
+) -> Result<String, serde_json::Error> {
+    serde_json::to_string_pretty(entries)
+}
+
 // ── Output types (JSON) ───────────────────────────────────────────────────────
 
 #[derive(Serialize, serde::Deserialize)]
@@ -3434,6 +3500,49 @@ mod keystore_tests {
         let store = std::collections::HashMap::new();
         let rotated = rotate_keystore(&store, "old-pw", "new-pw").unwrap();
         assert!(rotated.is_empty());
+    }
+
+    #[test]
+    fn test_credential_inventory_lists_names_and_types_without_secrets() {
+        let mut store = std::collections::HashMap::new();
+        store.insert(
+            "synthetic-alice".to_string(),
+            keystore_encrypt("synthetic-pw", "synthetic-alice", "SYNTHETIC-SECRET-A"),
+        );
+        store.insert(
+            "synthetic-bob".to_string(),
+            keystore_encrypt("synthetic-pw", "synthetic-bob", "SYNTHETIC-SECRET-B"),
+        );
+
+        let entries = credential_inventory(&store);
+        assert_eq!(entries.len(), 2);
+        // Sorted by name for stable output.
+        assert_eq!(entries[0].name, "synthetic-alice");
+        assert_eq!(entries[0].credential_type, "encrypted");
+        assert_eq!(entries[1].name, "synthetic-bob");
+        assert_eq!(entries[1].credential_type, "encrypted");
+
+        let text = render_credential_inventory_text(&entries);
+        assert!(text.contains("synthetic-alice"));
+        assert!(text.contains("synthetic-bob"));
+        assert!(text.contains("encrypted"));
+        assert!(!text.contains("SYNTHETIC-SECRET-A"));
+        assert!(!text.contains("SYNTHETIC-SECRET-B"));
+
+        let json = render_credential_inventory_json(&entries).unwrap();
+        assert!(json.contains("synthetic-alice"));
+        assert!(json.contains("encrypted"));
+        assert!(!json.contains("SYNTHETIC-SECRET-A"));
+        assert!(!json.contains("SYNTHETIC-SECRET-B"));
+    }
+
+    #[test]
+    fn test_credential_inventory_empty_store() {
+        let store = std::collections::HashMap::new();
+        let entries = credential_inventory(&store);
+        assert!(entries.is_empty());
+        assert_eq!(render_credential_inventory_text(&entries), "No stored credentials.");
+        assert_eq!(render_credential_inventory_json(&entries).unwrap(), "[]");
     }
 }
 
