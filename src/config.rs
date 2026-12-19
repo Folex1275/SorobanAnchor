@@ -729,6 +729,97 @@ impl ConfigFormat {
     }
 }
 
+/// A single disagreement between a command-line value and an environment
+/// variable that both target the same configuration key.
+#[derive(Clone, Debug, PartialEq)]
+pub struct EnvConflict {
+    /// Configuration key both sources set (e.g. `contract.network`).
+    pub key: String,
+    /// Value supplied on the command line.
+    pub cli_value: String,
+    /// Value supplied through the environment.
+    pub env_value: String,
+    /// Which source wins under the established precedence rules.
+    pub effective_source: ConfigSource,
+}
+
+/// The source whose value is effective for a configuration key.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub enum ConfigSource {
+    Cli,
+    Env,
+}
+
+impl ConfigSource {
+    /// Human-readable label for diagnostics.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ConfigSource::Cli => "command-line",
+            ConfigSource::Env => "environment",
+        }
+    }
+}
+
+/// Detect keys where a command-line value and an environment variable disagree.
+///
+/// Both inputs are key/value maps of configuration overrides. Keys present in
+/// only one source are not conflicts. When a key is present in both with
+/// different values, an [`EnvConflict`] is recorded; the effective source
+/// follows the established precedence rule (command-line wins over
+/// environment). Values are compared verbatim after trimming surrounding
+/// whitespace.
+pub fn detect_env_conflicts(
+    cli: &BTreeMap<String, String>,
+    env: &BTreeMap<String, String>,
+) -> Vec<EnvConflict> {
+    let mut conflicts = Vec::new();
+    for (key, cli_value) in cli {
+        if let Some(env_value) = env.get(key) {
+            if cli_value.trim() != env_value.trim() {
+                conflicts.push(EnvConflict {
+                    key: key.clone(),
+                    cli_value: cli_value.clone(),
+                    env_value: env_value.clone(),
+                    effective_source: ConfigSource::Cli,
+                });
+            }
+        }
+    }
+    conflicts
+}
+
+/// Render conflict diagnostics as a single human-readable report.
+///
+/// Each line names the key, both disagreeing values, and the effective source
+/// so operators can tell which value is actually in use. Returns `None` when
+/// there are no conflicts.
+pub fn format_env_conflicts(conflicts: &[EnvConflict]) -> Option<String> {
+    if conflicts.is_empty() {
+        return None;
+    }
+    let lines: Vec<String> = conflicts
+        .iter()
+        .map(|c| {
+            format!(
+                "config key '{}': command-line value '{}' conflicts with environment value '{}'; \
+                 effective source: {} (value '{}')",
+                c.key,
+                c.cli_value,
+                c.env_value,
+                c.effective_source.as_str(),
+                match c.effective_source {
+                    ConfigSource::Cli => &c.cli_value,
+                    ConfigSource::Env => &c.env_value,
+                }
+            )
+        })
+        .collect();
+    Some(format!(
+        "environment variable conflict diagnostics:\n{}",
+        lines.join("\n")
+    ))
+}
+
 fn validate_runtime_config(config: &RuntimeConfig) -> Result<(), String> {
     if config.contract.name.trim().is_empty() {
         return Err("contract.name cannot be empty or whitespace".to_string());

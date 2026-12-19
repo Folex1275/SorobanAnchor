@@ -765,6 +765,9 @@ enum Commands {
         /// Attempt to automatically fix issues
         #[arg(long)]
         fix: bool,
+        /// Emit a stable machine-readable JSON report instead of human-readable text
+        #[arg(long)]
+        json: bool,
     },
     /// Query contract health, metadata freshness, and rate limiter status
     Health {
@@ -1225,6 +1228,37 @@ fn validate_network_arg(network: &str) -> Result<(), String> {
     ))
 }
 
+/// Render a readable, offline summary of the inputs a `deploy --dry-run`
+/// would use.  Never contacts the network and never includes secret material.
+fn render_deploy_dry_run_summary(network: &str, source: &str, admin: Option<&str>) -> String {
+    let wasm = "target/wasm32-unknown-unknown/release/anchorkit.wasm";
+    let config_dir = std::path::Path::new("configs");
+    let config_count = std::fs::read_dir(config_dir)
+        .map(|entries| {
+            entries
+                .filter_map(|e| e.ok())
+                .filter(|e| {
+                    let p = e.path();
+                    matches!(
+                        p.extension().and_then(|s| s.to_str()),
+                        Some("json") | Some("toml")
+                    )
+                })
+                .count()
+        })
+        .unwrap_or(0);
+    let admin_display = admin.unwrap_or("default (source key)");
+    let mut out = String::new();
+    out.push_str("\n── Dry-run deployment summary ──\n");
+    out.push_str(&format!("  Network      : {network}\n"));
+    out.push_str(&format!("  Source       : {source}\n"));
+    out.push_str(&format!("  Admin        : {admin_display}\n"));
+    out.push_str(&format!("  WASM artifact: {wasm}\n"));
+    out.push_str(&format!("  Config dir   : {} ({config_count} file(s))\n", config_dir.display()));
+    out.push_str("  No network action was performed.\n");
+    out
+}
+
 /// Prompt the operator to confirm a mainnet deployment.
 ///
 /// Returns `true` when the deployment should proceed: either the user typed
@@ -1286,7 +1320,7 @@ fn deploy(
     println!("✅ Validation passed.\n");
 
     if dry_run {
-        println!("--dry-run: skipping actual deployment.");
+        print!("{}", render_deploy_dry_run_summary(network, source, admin));
         return;
     }
 
@@ -3805,6 +3839,36 @@ mod doctor_tests {
             result.message
         );
     }
+
+    #[test]
+    fn test_doctor_json_report_has_stable_fields() {
+        let report = doctor_json_report(&[
+            DoctorCheck {
+                name: "config_files".to_string(),
+                passed: true,
+                warning: false,
+                message: "ok".to_string(),
+                remediation: None,
+            },
+            DoctorCheck {
+                name: "stellar_cli".to_string(),
+                passed: false,
+                warning: false,
+                message: "missing".to_string(),
+                remediation: Some("install the Stellar CLI".to_string()),
+            },
+        ]);
+        let parsed: serde_json::Value = serde_json::from_str(&report).unwrap();
+        let checks = parsed["checks"].as_array().unwrap();
+        assert_eq!(checks.len(), 2);
+        assert_eq!(checks[0]["name"], "config_files");
+        assert_eq!(checks[0]["status"], "pass");
+        assert!(checks[0]["remediation"].is_null());
+        assert_eq!(checks[1]["name"], "stellar_cli");
+        assert_eq!(checks[1]["status"], "fail");
+        assert_eq!(checks[1]["message"], "missing");
+        assert_eq!(checks[1]["remediation"], "install the Stellar CLI");
+    }
 }
 
 #[cfg(test)]
@@ -3929,6 +3993,26 @@ mod cli_validation_tests {
         assert!(confirm_mainnet_deploy("testnet", false, false));
         assert!(confirm_mainnet_deploy("futurenet", false, false));
         assert!(confirm_mainnet_deploy("mainnet", true, false));
+    }
+
+    #[test]
+    fn test_deploy_dry_run_summary_renders_inputs() {
+        let summary = render_deploy_dry_run_summary("testnet", "synthetic-source", None);
+        assert!(summary.contains("Dry-run deployment summary"));
+        assert!(summary.contains("Network      : testnet"));
+        assert!(summary.contains("Source       : synthetic-source"));
+        assert!(summary.contains("Admin        : default (source key)"));
+        assert!(summary.contains("No network action was performed."));
+    }
+
+    #[test]
+    fn test_deploy_dry_run_summary_includes_admin_when_supplied() {
+        let summary = render_deploy_dry_run_summary(
+            "testnet",
+            "synthetic-source",
+            Some("GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF"),
+        );
+        assert!(summary.contains("Admin        : GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF"));
     }
 }
 

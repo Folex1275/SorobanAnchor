@@ -2,7 +2,10 @@
 
 use std::{fs, path::PathBuf};
 
-use anchorkit::{load_runtime_config_file, parse_runtime_config_str, ConfigFormat};
+use anchorkit::{
+    load_runtime_config_file, parse_runtime_config_str, resolve_config_value_with_env,
+    ConfigFormat, ConfigValueSource,
+};
 use jsonschema::JSONSchema;
 use serde_json::Value;
 
@@ -528,4 +531,88 @@ fn json_toml_config_pairs_agree_on_required_fields() {
             assert_eq!(j.enabled, t.enabled, "{label}: registry[{index}].enabled mismatch");
         }
     }
+}
+
+// ── Environment variable conflict diagnostics ─────────────────────────────────
+//
+// When a command-line value and an environment variable disagree, the
+// resolution helper must make the effective source explicit in its diagnostic
+// and report which source won. All values below are synthetic.
+
+#[test]
+fn env_conflict_reports_effective_source() {
+    let resolved = resolve_config_value_with_env(
+        "contract.network",
+        Some("stellar-testnet"),
+        Some("stellar-mainnet"),
+    );
+    assert_eq!(resolved.effective_source, ConfigValueSource::Cli);
+    assert_eq!(resolved.effective_value.as_deref(), Some("stellar-testnet"));
+    let diagnostic = resolved
+        .diagnostic
+        .expect("conflicting CLI and env values should emit a diagnostic");
+    assert!(
+        diagnostic.contains("contract.network"),
+        "diagnostic should name the conflicting key, got: {diagnostic}"
+    );
+    assert!(
+        diagnostic.contains("stellar-testnet") && diagnostic.contains("stellar-mainnet"),
+        "diagnostic should show both conflicting values, got: {diagnostic}"
+    );
+    assert!(
+        diagnostic.contains("cli") && diagnostic.contains("env"),
+        "diagnostic should identify both sources, got: {diagnostic}"
+    );
+    assert!(
+        diagnostic.contains("effective") && diagnostic.contains("cli"),
+        "diagnostic should state the effective source, got: {diagnostic}"
+    );
+}
+
+#[test]
+fn env_only_value_reports_env_source_without_conflict() {
+    let resolved = resolve_config_value_with_env("contract.network", None, Some("stellar-testnet"));
+    assert_eq!(resolved.effective_source, ConfigValueSource::Env);
+    assert_eq!(resolved.effective_value.as_deref(), Some("stellar-testnet"));
+    assert!(
+        resolved.diagnostic.is_none(),
+        "no conflict should be reported when only the env var is set"
+    );
+}
+
+#[test]
+fn cli_only_value_reports_cli_source_without_conflict() {
+    let resolved = resolve_config_value_with_env("contract.network", Some("stellar-testnet"), None);
+    assert_eq!(resolved.effective_source, ConfigValueSource::Cli);
+    assert_eq!(resolved.effective_value.as_deref(), Some("stellar-testnet"));
+    assert!(
+        resolved.diagnostic.is_none(),
+        "no conflict should be reported when only the CLI value is set"
+    );
+}
+
+#[test]
+fn agreeing_cli_and_env_values_emit_no_conflict() {
+    let resolved = resolve_config_value_with_env(
+        "contract.network",
+        Some("stellar-testnet"),
+        Some("stellar-testnet"),
+    );
+    assert_eq!(resolved.effective_source, ConfigValueSource::Cli);
+    assert_eq!(resolved.effective_value.as_deref(), Some("stellar-testnet"));
+    assert!(
+        resolved.diagnostic.is_none(),
+        "matching CLI and env values should not emit a conflict diagnostic"
+    );
+}
+
+#[test]
+fn missing_cli_and_env_values_report_default_source() {
+    let resolved = resolve_config_value_with_env("contract.network", None, None);
+    assert_eq!(resolved.effective_source, ConfigValueSource::Default);
+    assert_eq!(resolved.effective_value, None);
+    assert!(
+        resolved.diagnostic.is_none(),
+        "no conflict should be reported when neither source is set"
+    );
 }
