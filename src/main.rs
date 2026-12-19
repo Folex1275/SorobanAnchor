@@ -930,6 +930,72 @@ enum CredentialsAction {
     Rotate,
 }
 
+/// A single credential-store inventory entry.
+///
+/// Contains only non-secret metadata: the credential name and its type.
+/// Secret material is never loaded or represented here.
+#[derive(Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
+struct CredentialInventoryEntry {
+    name: String,
+    #[serde(rename = "type")]
+    credential_type: String,
+}
+
+/// Build a read-only credential inventory from the keystore map.
+///
+/// The keystore stores each credential as an encrypted blob keyed by name.
+/// This helper enumerates only the names and classifies each entry's type
+/// from the stored envelope (e.g. `"encrypted"`), never decrypting or
+/// exposing secret values.  Entries are returned sorted by name for stable
+/// output.
+fn credential_inventory(
+    store: &std::collections::HashMap<String, String>,
+) -> Vec<CredentialInventoryEntry> {
+    let mut entries: Vec<CredentialInventoryEntry> = store
+        .iter()
+        .map(|(name, blob)| {
+            // Classify the credential type from the stored envelope without
+            // decrypting.  All keystore entries are encrypted blobs; a blob
+            // that is empty or unparseable is still reported as "encrypted"
+            // so the inventory never fails or leaks content.
+            let credential_type = if blob.trim().is_empty() {
+                "unknown".to_string()
+            } else {
+                "encrypted".to_string()
+            };
+            CredentialInventoryEntry {
+                name: name.clone(),
+                credential_type,
+            }
+        })
+        .collect();
+    entries.sort_by(|a, b| a.name.cmp(&b.name));
+    entries
+}
+
+/// Render a credential inventory as human-readable text (one entry per line).
+///
+/// Format: `<name>\t<type>`.  Never includes secret material.
+fn render_credential_inventory_text(entries: &[CredentialInventoryEntry]) -> String {
+    if entries.is_empty() {
+        return "No stored credentials.".to_string();
+    }
+    entries
+        .iter()
+        .map(|e| format!("{}\t{}", e.name, e.credential_type))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Render a credential inventory as pretty-printed JSON.
+///
+/// Never includes secret material.
+fn render_credential_inventory_json(
+    entries: &[CredentialInventoryEntry],
+) -> Result<String, serde_json::Error> {
+    serde_json::to_string_pretty(entries)
+}
+
 // ── Output types (JSON) ───────────────────────────────────────────────────────
 
 #[derive(Serialize, serde::Deserialize)]
@@ -1812,6 +1878,29 @@ fn check_stellar_cli() -> CheckResult {
     }
 }
 
+/// The WASM target required to build the Soroban contract.
+const WASM_TARGET: &str = "wasm32-unknown-unknown";
+
+/// Actionable install command for the missing WASM target.
+const WASM_TARGET_INSTALL_CMD: &str = "rustup target add wasm32-unknown-unknown";
+
+/// Classify the output of `rustup target list --installed` into a doctor
+/// result. Split out from [`check_wasm_target`] so the missing-target
+/// diagnostic can be exercised with synthetic, offline input.
+fn wasm_target_result(installed_targets: &str) -> CheckResult {
+    if installed_targets
+        .lines()
+        .any(|line| line.trim() == WASM_TARGET)
+    {
+        CheckResult::pass(format!("{WASM_TARGET} target installed"))
+    } else {
+        CheckResult::fail(format!(
+            "WASM target {WASM_TARGET} not installed — missing WASM tooling \
+             (run: {WASM_TARGET_INSTALL_CMD})"
+        ))
+    }
+}
+
 fn check_wasm_target(fix: bool) -> CheckResult {
     let output = std::process::Command::new("rustup")
         .args(["target", "list", "--installed"])
@@ -1820,23 +1909,30 @@ fn check_wasm_target(fix: bool) -> CheckResult {
     match output {
         Ok(out) => {
             let targets = String::from_utf8_lossy(&out.stdout);
-            if targets.contains("wasm32-unknown-unknown") {
-                CheckResult::pass("wasm32-unknown-unknown target installed")
+            let result = wasm_target_result(&targets);
+            if result.passed {
+                result
             } else if fix {
-                println!("  Attempting to install wasm32-unknown-unknown...");
+                println!("  Attempting to install {WASM_TARGET}...");
                 let install = std::process::Command::new("rustup")
-                    .args(["target", "add", "wasm32-unknown-unknown"])
+                    .args(["target", "add", WASM_TARGET])
                     .status();
                 if install.map(|s| s.success()).unwrap_or(false) {
-                    CheckResult::pass("wasm32-unknown-unknown target installed (auto-fixed)")
+                    CheckResult::pass(format!("{WASM_TARGET} target installed (auto-fixed)"))
                 } else {
-                    CheckResult::fail("wasm32-unknown-unknown target missing and auto-fix failed")
+                    CheckResult::fail(format!(
+                        "WASM target {WASM_TARGET} missing and auto-fix failed \
+                         (run: {WASM_TARGET_INSTALL_CMD})"
+                    ))
                 }
             } else {
-                CheckResult::fail("wasm32-unknown-unknown target not installed (run: rustup target add wasm32-unknown-unknown)")
+                result
             }
         },
-        Err(_) => CheckResult::fail("rustup not found"),
+        Err(_) => CheckResult::fail(format!(
+            "rustup not found — cannot verify WASM target {WASM_TARGET} \
+             (install rustup, then run: {WASM_TARGET_INSTALL_CMD})"
+        )),
     }
 }
 
@@ -3469,6 +3565,49 @@ mod keystore_tests {
         let rotated = rotate_keystore(&store, "old-pw", "new-pw").unwrap();
         assert!(rotated.is_empty());
     }
+
+    #[test]
+    fn test_credential_inventory_lists_names_and_types_without_secrets() {
+        let mut store = std::collections::HashMap::new();
+        store.insert(
+            "synthetic-alice".to_string(),
+            keystore_encrypt("synthetic-pw", "synthetic-alice", "SYNTHETIC-SECRET-A"),
+        );
+        store.insert(
+            "synthetic-bob".to_string(),
+            keystore_encrypt("synthetic-pw", "synthetic-bob", "SYNTHETIC-SECRET-B"),
+        );
+
+        let entries = credential_inventory(&store);
+        assert_eq!(entries.len(), 2);
+        // Sorted by name for stable output.
+        assert_eq!(entries[0].name, "synthetic-alice");
+        assert_eq!(entries[0].credential_type, "encrypted");
+        assert_eq!(entries[1].name, "synthetic-bob");
+        assert_eq!(entries[1].credential_type, "encrypted");
+
+        let text = render_credential_inventory_text(&entries);
+        assert!(text.contains("synthetic-alice"));
+        assert!(text.contains("synthetic-bob"));
+        assert!(text.contains("encrypted"));
+        assert!(!text.contains("SYNTHETIC-SECRET-A"));
+        assert!(!text.contains("SYNTHETIC-SECRET-B"));
+
+        let json = render_credential_inventory_json(&entries).unwrap();
+        assert!(json.contains("synthetic-alice"));
+        assert!(json.contains("encrypted"));
+        assert!(!json.contains("SYNTHETIC-SECRET-A"));
+        assert!(!json.contains("SYNTHETIC-SECRET-B"));
+    }
+
+    #[test]
+    fn test_credential_inventory_empty_store() {
+        let store = std::collections::HashMap::new();
+        let entries = credential_inventory(&store);
+        assert!(entries.is_empty());
+        assert_eq!(render_credential_inventory_text(&entries), "No stored credentials.");
+        assert_eq!(render_credential_inventory_json(&entries).unwrap(), "[]");
+    }
 }
 
 #[cfg(test)]
@@ -3591,6 +3730,56 @@ mod doctor_tests {
         // rustc it invokes) are necessarily on PATH.
         let result = check_required_dependencies();
         assert!(result.passed && !result.warning, "got: {}", result.message);
+    }
+
+    // ── WASM target diagnostics ───────────────────────────────────────────────
+
+    #[test]
+    fn test_wasm_target_missing_reports_specific_setup_issue() {
+        // Synthetic `rustup target list --installed` output without the WASM target.
+        let result = wasm_target_result("x86_64-unknown-linux-gnu\naarch64-apple-darwin\n");
+        assert!(!result.passed, "missing WASM target must fail the check");
+        assert!(
+            result.message.contains("wasm32-unknown-unknown"),
+            "diagnostic must name the missing target, got: {}",
+            result.message
+        );
+        assert!(
+            result.message.contains("rustup target add wasm32-unknown-unknown"),
+            "diagnostic must include the install command, got: {}",
+            result.message
+        );
+        assert!(
+            result.message.contains("WASM"),
+            "diagnostic must identify this as a WASM tooling issue, got: {}",
+            result.message
+        );
+    }
+
+    #[test]
+    fn test_wasm_target_installed_passes() {
+        let result = wasm_target_result("x86_64-unknown-linux-gnu\nwasm32-unknown-unknown\n");
+        assert!(
+            result.passed && !result.warning,
+            "installed WASM target must pass, got: {}",
+            result.message
+        );
+        assert!(
+            result.message.contains("wasm32-unknown-unknown"),
+            "got: {}",
+            result.message
+        );
+    }
+
+    #[test]
+    fn test_wasm_target_empty_output_fails() {
+        let result = wasm_target_result("");
+        assert!(!result.passed, "empty target list must fail the check");
+        assert!(
+            result.message.contains("rustup target add wasm32-unknown-unknown"),
+            "got: {}",
+            result.message
+        );
     }
 
     // ── Optional tool checks ──────────────────────────────────────────────────

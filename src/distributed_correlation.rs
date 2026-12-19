@@ -480,4 +480,57 @@ mod tests {
         assert!(fields.contains("origin=gateway"));
         assert!(fields.contains("hop=0"));
     }
+
+    #[test]
+    fn lost_correlation_id_header_is_rejected() {
+        let ctx = CorrelationContext::new("gateway", "synthetic-seed-loss");
+        let headers: Vec<(String, String)> = ctx
+            .to_headers()
+            .into_iter()
+            .filter(|(k, _)| !k.eq_ignore_ascii_case(CORRELATION_ID_HEADER))
+            .collect();
+
+        assert_eq!(
+            CorrelationContext::from_headers(&headers),
+            Err(CorrelationError::MissingCorrelationId)
+        );
+    }
+
+    #[test]
+    fn lost_correlation_id_does_not_yield_mismatched_child() {
+        let parent = CorrelationContext::new("gateway", "synthetic-seed-parent");
+        let headers: Vec<(String, String)> = parent
+            .to_headers()
+            .into_iter()
+            .filter(|(k, _)| !k.eq_ignore_ascii_case(CORRELATION_ID_HEADER))
+            .collect();
+
+        // A lost correlation ID must not be silently replaced with a fabricated
+        // one, so no child context can be built with a mismatched ID.
+        let reconstructed = CorrelationContext::from_headers(&headers);
+        assert_eq!(reconstructed, Err(CorrelationError::MissingCorrelationId));
+
+        // The parent's own ID remains stable for any legitimate child hop.
+        let child = parent.next_hop("anchor-service");
+        assert_eq!(child.correlation_id(), parent.correlation_id());
+    }
+
+    #[test]
+    fn optional_correlation_link_keeps_parent_child_ids_aligned() {
+        let parent = CorrelationContext::new("gateway", "synthetic-seed-optional");
+        let mut links: Vec<String> = Vec::new();
+
+        // No parent correlation link has been recorded yet.
+        assert!(links.is_empty());
+
+        let child = parent.next_hop("anchor-service");
+        assert_eq!(child.correlation_id(), parent.correlation_id());
+        assert_eq!(child.origin_service(), parent.origin_service());
+        assert_eq!(child.hop_count(), 1);
+
+        // Recording the link afterwards keeps the parent/child IDs aligned.
+        parent.add_correlation_link(&mut links);
+        child.add_correlation_link(&mut links);
+        assert_eq!(links, alloc::vec![parent.correlation_id().to_string()]);
+    }
 }

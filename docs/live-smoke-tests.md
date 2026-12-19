@@ -151,8 +151,14 @@ environment configuration (`SOROBAN_ANCHOR_INTEGRATION`, `ANCHOR_CONTRACT_ID`,
 
 ## Prerequisites
 
-The `stellar` CLI must be available in `PATH` when running locally.  Install it
-via Cargo:
+Follow this procedure exactly to prepare a sanitized local environment for the
+live smoke tests.  All values below are synthetic placeholders; never paste
+real credentials or real contract identifiers into this document.
+
+### Required tooling
+
+1. A Rust toolchain (stable) with Cargo on `PATH`.
+2. The `stellar` CLI on `PATH`, installed via Cargo:
 
 ```bash
 cargo install --locked stellar-cli --features opt
@@ -162,3 +168,55 @@ stellar --version
 The CI job installs the CLI automatically.  If the CLI is unavailable, all live
 tests that invoke it will print a skip notice and exit cleanly rather than
 failing the run.
+
+### Required environment variables
+
+Export the following variables in your shell.  The placeholder values are
+synthetic and must be replaced with your own testnet values outside of any
+committed file:
+
+```bash
+# Opt-in gate: enables the live suite (must be exactly "testnet")
+export SOROBAN_ANCHOR_INTEGRATION=testnet
+
+# Synthetic placeholders — replace with your own testnet values
+export ANCHOR_CONTRACT_ID=CDPLACEHOLDERCONTRACTID0000000000000000000000000000000000000000
+export ANCHOR_ADMIN_SECRET=SAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+
+# Optional overrides (defaults shown)
+export STELLAR_RPC_URL=https://soroban-testnet.stellar.org
+export STELLAR_NETWORK=testnet
+```
+
+The `SOROBAN_ANCHOR_INTEGRATION=testnet` gate is mandatory: without it every
+test in the suite skips immediately.
+
+### Verify the setup
+
+Run these checks before invoking the suite:
+
+```bash
+# 1. Tooling is present
+cargo --version
+stellar --version
+
+# 2. Opt-in gate is set correctly
+test "$SOROBAN_ANCHOR_INTEGRATION" = "testnet" && echo "gate ok"
+
+# 3. Required variables are non-empty
+test -n "$ANCHOR_CONTRACT_ID" && test -n "$ANCHOR_ADMIN_SECRET" && echo "vars ok"
+
+# 4. Diagnostic report (no network writes)
+cargo test --test live_smoke_tests live_smoke_environment_report -- --nocapture
+```
+
+If any check fails, fix the environment before continuing.  See
+[Running Locally](#running-locally) for the full command list.
+
+### Related material
+
+- Live suite implementation: [`tests/live_smoke_tests.rs`](../tests/live_smoke_tests.rs)
+- Environment diagnostics: [`docs/doctor-command.md`](doctor-command.md)
+- Operational procedures: [`docs/RUNBOOK.md`](RUNBOOK.md)
+- CI workflow: [`.github/workflows/ci.yml`](../.github/workflows/ci.yml)
+=======
