@@ -39,6 +39,11 @@ bash scripts/validate-docs.sh
 | [stellar-toml-discovery.md](stellar-toml-discovery.md) | Anchor discovery via `stellar.toml` |
 | [domain-validation-errors.md](domain-validation-errors.md) | Anchor domain validation failure modes |
 
+Focused tests for protocol behavior live under `tests/` (for example,
+`tests/sep6_field_mapping_tests.rs`, `tests/sep10_validation_tests.rs`, and
+`tests/sep24_origin_pinning_tests.rs`); see each page for its specific test
+reference.
+
 ## Contract reference and lifecycle
 
 | Page | Purpose |
@@ -112,7 +117,7 @@ bash scripts/validate-docs.sh
 | [SECURITY_REVIEW_CHECKLIST.md](SECURITY_REVIEW_CHECKLIST.md) | Security review checklist for sensitive changes |
 | [governance-and-security.md](governance-and-security.md) | Roles, approvals, disclosure policy |
 | [credential-lifecycle.md](credential-lifecycle.md) | Credential storage operations, including destructive ones |
-| [proxy-and-credentials.md](proxy-and-credentials.md) | Proxy credential configuration |
+| [proxy-and-credentials.md](proxy-and-credentials.md) | Proxy credential configuration (focused tests: [tests/outbound_proxy_credentials_tests.rs](../tests/outbound_proxy_credentials_tests.rs)) |
 | [secret-file-encryption.md](secret-file-encryption.md) | Encrypting secret files at rest |
 
 ## Planning

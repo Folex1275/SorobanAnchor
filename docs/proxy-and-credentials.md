@@ -234,3 +234,52 @@ For what URL validation does and does not guarantee, see
 For the representative transport strings and HTTP status codes covered by the
 classifiers, and to distinguish classification from an application's retry
 policy, see [Transport versus HTTP Retry Classification](./transport-http-retry-classification.md).
+
+## Troubleshooting decision tree
+
+Proxy failures are easy to misread as anchor or DNS failures. Work through the
+steps below in order; each step narrows the cause before you change
+configuration. All hosts below use the reserved `.example` domain.
+
+### Common symptoms
+
+| Symptom | Likely cause | First check |
+|---|---|---|
+| `connection refused` or connect timeout | Proxy host/port wrong, proxy down, or `no_proxy` not matching | Step 1, then Step 2 |
+| `407 Proxy Authentication Required` | Missing or wrong `credentials`, or credentials sent to the wrong proxy URL | Step 1 |
+| TLS handshake error | HTTPS proxy URL pointing at a plain-HTTP listener, or target certificate issue | Step 1, then Step 4 |
+| DNS resolution failure | Target host unresolvable, or proxy host unresolvable | Step 3 |
+| Request succeeds but anchor returns an error | Not a proxy problem; check the anchor's HTTP status | Step 4 |
+
+### Ordered diagnostic steps
+
+1. **Verify the proxy URL and credentials.** Confirm the scheme (`http://` or
+   `https://`) matches the listener, and that `credentials` are present when the
+   proxy requires authentication. A `407` means the proxy was reached but
+   rejected the credentials; a connection error means it was not reached at all.
+   Run `ProxyConfig::validate()` to catch malformed URLs and credentials early.
+2. **Check `no_proxy` matching.** A target that unexpectedly bypasses the proxy
+   (or unexpectedly uses it) is usually a `no_proxy` entry problem. Remember
+   that `*` bypasses everything, a leading dot matches the domain and its
+   subdomains, and matching ignores the target port. Use
+   `ProxyConfig::select_proxy_url(target_url)` to log the decision without
+   opening a connection.
+3. **Confirm DNS resolution of the target versus the proxy host.** Resolve the
+   proxy host (for example `proxy.corp.example`) and the target host separately.
+   If the proxy host resolves but the target does not, the failure is DNS for
+   the anchor, not the proxy. If the proxy host does not resolve, fix the proxy
+   URL or the host's resolver before investigating the anchor.
+4. **Inspect the HTTP status and retry classification.** Once a connection is
+   established, distinguish transport errors from HTTP responses using
+   [Transport versus HTTP Retry Classification](./transport-http-retry-classification.md).
+   A `407` is a proxy authentication failure and is not retried by the client;
+   anchor-side `4xx`/`5xx` responses are not proxy failures.
+
+### Where to look in the code
+
+- Proxy selection, validation, and header construction:
+  [`src/http_client.rs`](../src/http_client.rs).
+- Focused coverage of proxy routing and credential handling:
+  [`tests/outbound_proxy_credentials_tests.rs`](../tests/outbound_proxy_credentials_tests.rs).
+- Retry classification reference:
+  [Transport versus HTTP Retry Classification](./transport-http-retry-classification.md).
