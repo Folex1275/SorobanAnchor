@@ -45,14 +45,14 @@ echo ""
 
 # ── Step 0: Environment check ──────────────────────────────────────────────
 step "Step 0: Check your environment before doing anything else"
-echo "  anchorkit doctor"
+echo "  anchorkit doctor --timeout 30"
 echo ""
 echo "  Verifies: Stellar CLI version, wasm32 target, ANCHOR_CONTRACT_ID /"
 echo "  ANCHOR_ADMIN_SECRET presence, network reachability, and (once deployed)"
 echo "  that the contract responds and its endpoint PoP records are verified."
 echo ""
 echo "  Fix what you can automatically:"
-echo "    anchorkit doctor --fix"
+echo "    anchorkit doctor --fix --timeout 30"
 ok "Doctor tells you exactly what's missing before you spend a transaction fee"
 
 # ── Step 1: Validate config offline ──────────────────────────────────────────
@@ -136,8 +136,8 @@ ok "Attestation ID printed — save it for verification"
 
 # ── Step 5: Verify and check health ──────────────────────────────────────────
 step "Step 5: Verify the attestation and check contract health"
-echo "  anchorkit verify --id <ATTESTATION_ID>"
-echo "  anchorkit health --contract-id \$ANCHOR_CONTRACT_ID --attestor GBBD6A7..."
+echo "  anchorkit verify --id <ATTESTATION_ID> --timeout 30"
+echo "  anchorkit health --contract-id \$ANCHOR_CONTRACT_ID --attestor GBBD6A7... --timeout 30"
 ok "Confirms the record landed on-chain and the attestor isn't rate-limited"
 
 # ── Step 6: Troubleshooting ──────────────────────────────────────────────────
@@ -155,12 +155,16 @@ echo "    → --admin must be the literal 'default' or a 56-char Stellar public"
 echo "      address starting with 'G' (not a secret key, not a contract ID)."
 echo ""
 echo "  Symptom: attestation rejected with RateLimitExceeded"
-echo "    → anchorkit health --attestor <ADDR> shows throttled state."
+echo "    → anchorkit health --attestor <ADDR> --timeout 30 shows throttled state."
 echo "      See examples/rate_limit_override_example.sh to grant a per-attestor override."
 echo ""
 echo "  Symptom: config validation fails on deploy"
 echo "    → anchorkit offline validate --config <path> isolates the exact file/error"
 echo "      without needing network access or a signing key."
+echo ""
+echo "  Symptom: a command hangs waiting on the network"
+echo "    → pass --timeout <seconds> (e.g. --timeout 30) to bound every HTTP"
+echo "      request instead of relying on the implicit default."
 echo ""
 echo "  Symptom: unsure what changed in a live config file"
 echo "    → see examples/config_hot_reload_example.rs for reloading a running"
@@ -169,6 +173,7 @@ ok "Doctor + offline validate + health cover the vast majority of operator issue
 
 echo "=== Summary ==="
 echo "  doctor → offline validate → deploy --dry-run → deploy → register → attest → verify → health"
+echo "  (network-touching commands accept --timeout <seconds>; examples use --timeout 30)"
 echo ""
 echo "  Further reading:"
 echo "    docs/RUNBOOK.md"

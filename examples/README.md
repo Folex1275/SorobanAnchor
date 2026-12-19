@@ -72,4 +72,5 @@ The repository does not say why the `.disabled` copies were kept after the rewri
 ## Notes
 
 - Paths listed in the index above are tracked and runnable; verify prerequisites before running any live-network example.
+- Runnable HTTP example commands pass an explicit default timeout flag/option (consistent with the CLI conventions) so network calls are bounded rather than relying on implicit defaults. Keep example inputs offline/synthetic wherever possible.
 - For longer descriptions, refer to the examples table in the main README rather than duplicating it here.

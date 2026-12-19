@@ -34,21 +34,32 @@
 #
 # To enable mock mode, build with the mock-only feature flag:
 #   cargo build --features mock-only
+#
+# When running HTTP example commands against a live anchor, always pass an
+# explicit timeout so network behavior is bounded (the CLI default is 30s):
+#   anchorkit --timeout 30 <command> ...
+# The commands below are illustrative only and are not executed by this script.
 
 cargo build --features mock-only
 
 echo "=== Mock Deposit Test ==="
 # Sample deposit output (printed, not produced by the fixtures)
+# Illustrative HTTP command (not executed; timeout is explicit):
+#   anchorkit --timeout 30 deposit --asset USDC --amount 100
 echo "Deposit initiated..."
 echo "→ Transaction ID: mock-txn-dep-001 (SYNTHETIC)"
 
 echo "=== Mock Withdrawal Test ==="
 # Sample withdrawal output (printed, not produced by the fixtures)
+# Illustrative HTTP command (not executed; timeout is explicit):
+#   anchorkit --timeout 30 withdraw --asset USDC --amount 50
 echo "Withdrawal initiated..."
 echo "→ Transaction ID: mock-txn-wdraw-001 (SYNTHETIC)"
 
 echo "=== Mock Webhook Test ==="
 # Sample webhook output (no webhook is sent)
+# Illustrative HTTP command (not executed; timeout is explicit):
+#   anchorkit --timeout 30 webhook --event transaction.completed
 echo "Webhook triggered: transaction.completed"
 echo "→ Status: completed (SYNTHETIC)"
 

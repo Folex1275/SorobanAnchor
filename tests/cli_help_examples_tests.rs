@@ -53,3 +53,15 @@ fn deploy_help_lists_dry_run_flag() {
         .stdout(contains("--dry-run"))
         .stdout(contains("Run pre-deployment checks only"));
 }
+
+/// Users who discover shell completion support should find installation
+/// instructions directly in the top-level help output.
+#[test]
+fn top_level_help_shows_shell_completion_guidance() {
+    cmd()
+        .args(["--help"])
+        .assert()
+        .success()
+        .stdout(contains("Shell Completion"))
+        .stdout(contains("anchorkit completions"));
+}

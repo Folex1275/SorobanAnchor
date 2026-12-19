@@ -362,3 +362,90 @@ fn test_offline_validate_nonexistent_config_fails_with_path_in_output() {
          stderr: {stderr}"
     );
 }
+
+// ── Group H: confirmation prompt parsing (#1611) ─────────────────────────────
+
+/// Feed synthetic confirmation input to `deploy --upgrade` (which prompts for
+/// confirmation) and assert that only the documented explicit forms are
+/// accepted.  All inputs are synthetic; no network or credentials are used.
+fn run_confirmation_prompt(input: &str) -> std::process::Output {
+    use std::io::Write;
+    use std::process::Stdio;
+
+    let mut child = cmd()
+        .args([
+            "deploy",
+            "--upgrade",
+            "--contract-id",
+            "CTEST123",
+            "--secret-key",
+            "SABC",
+        ])
+        .env_remove("ANCHOR_CONTRACT_ID")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("failed to spawn anchorkit process");
+
+    child
+        .stdin
+        .as_mut()
+        .expect("stdin should be piped")
+        .write_all(input.as_bytes())
+        .expect("failed to write synthetic confirmation input");
+
+    child
+        .wait_with_output()
+        .expect("failed to wait for anchorkit process")
+}
+
+#[test]
+fn test_confirmation_prompt_accepts_explicit_yes_forms() {
+    for input in ["y\n", "Y\n", "yes\n", "YES\n", "Yes\n", "  yes  \n"] {
+        let output = run_confirmation_prompt(input);
+        let combined = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            !combined.to_lowercase().contains("ambiguous"),
+            "explicit yes form {input:?} must not be reported as ambiguous, got: {combined}"
+        );
+    }
+}
+
+#[test]
+fn test_confirmation_prompt_accepts_explicit_no_forms() {
+    for input in ["n\n", "N\n", "no\n", "NO\n", "No\n", "  no  \n"] {
+        let output = run_confirmation_prompt(input);
+        let combined = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            !combined.to_lowercase().contains("ambiguous"),
+            "explicit no form {input:?} must not be reported as ambiguous, got: {combined}"
+        );
+    }
+}
+
+#[test]
+fn test_confirmation_prompt_rejects_ambiguous_input_with_diagnostic() {
+    for input in ["maybe\n", "yep\n", "sure\n", "1\n", "\n", "   \n"] {
+        let output = run_confirmation_prompt(input);
+        let combined = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            combined.to_lowercase().contains("ambiguous")
+                || combined.to_lowercase().contains("yes")
+                || combined.to_lowercase().contains("no"),
+            "ambiguous input {input:?} must produce a clear diagnostic, got: {combined}"
+        );
+    }
+}

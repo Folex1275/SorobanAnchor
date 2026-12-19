@@ -121,3 +121,36 @@ fn doctor_json_reports_stable_machine_readable_fields() {
         assert!(check.get("remediation").is_some());
     }
 }
+
+#[test]
+fn report_rejects_missing_parent_directory_without_partial_output() {
+    let sandbox = Sandbox::new();
+    let target = sandbox.0.join("missing-dir/report.json");
+    let output = sandbox.run(&[
+        "report",
+        "--output",
+        target.to_str().unwrap(),
+    ]);
+    assert_ne!(output.status.code(), Some(0));
+    assert!(output.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("error:"));
+    assert!(!target.exists());
+    assert!(!sandbox.0.join("missing-dir").exists());
+}
+
+#[test]
+fn report_rejects_existing_directory_target_without_partial_output() {
+    let sandbox = Sandbox::new();
+    let target = sandbox.0.join("report-dir");
+    std::fs::create_dir_all(&target).unwrap();
+    let output = sandbox.run(&[
+        "report",
+        "--output",
+        target.to_str().unwrap(),
+    ]);
+    assert_ne!(output.status.code(), Some(0));
+    assert!(output.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("error:"));
+    assert!(target.is_dir());
+    assert_eq!(std::fs::read_dir(&target).unwrap().count(), 0);
+}

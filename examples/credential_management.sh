@@ -16,6 +16,8 @@
 #                 under --no-interactive / ANCHORKIT_NO_INTERACTIVE.
 #   Network:      None for Steps 1-2. Step 3 needs RPC access and a deployed
 #                 contract; without them it prints "Skipped" and continues.
+#                 Any HTTP/RPC command shown here passes an explicit timeout
+#                 (--timeout 30) so examples never rely on implicit defaults.
 #
 # Run:
 #   bash examples/credential_management.sh
@@ -133,6 +135,7 @@ if anchorkit register \
     --services deposits,kyc \
     --contract-id "$CONTRACT_ID" \
     --network "$NETWORK" \
+    --timeout 30 \
     --credential-name example-kyc-attestor-key \
     --sep10-token "dummy-token" \
     --sep10-issuer "$KYC_PROVIDER" \
@@ -200,10 +203,13 @@ echo "  'credentials add' also accepts --value <value>, but that exposes the"
 echo "  secret in shell history and process listings. Prefer the prompt."
 echo ""
 echo "Usage in Contract Operations:"
-echo "  anchorkit register --credential-name <name> ..."
-echo "  anchorkit attest --credential-name <name> ..."
-echo "  anchorkit quote --credential-name <name> ..."
-echo "  anchorkit revoke --credential-name <name> ..."
+echo "  anchorkit register --credential-name <name> --timeout 30 ..."
+echo "  anchorkit attest --credential-name <name> --timeout 30 ..."
+echo "  anchorkit quote --credential-name <name> --timeout 30 ..."
+echo "  anchorkit revoke --credential-name <name> --timeout 30 ..."
+echo ""
+echo "  Always pass --timeout (seconds) on HTTP/RPC commands so network calls"
+echo "  fail fast instead of hanging on implicit defaults."
 echo ""
 echo "Next Steps:"
 echo "  1. Remove the example-* credentials created by this script"

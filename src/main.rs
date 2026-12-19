@@ -1903,9 +1903,168 @@ fn status_http_failure(status: reqwest::StatusCode, request_id: Option<&str>) ->
     diagnostic
 }
 
+// ── Confirmation prompt parsing (#1611) ───────────────────────────────────────
+
+/// Parse an explicit yes/no confirmation response.
+///
+/// Only the documented forms are accepted: `y`/`yes` and `n`/`no`
+/// (case-insensitive, surrounding whitespace trimmed).  Any other input —
+/// including empty input — returns a clear diagnostic so callers can re-prompt
+/// or abort without guessing at the user's intent.
+fn parse_confirmation(input: &str) -> Result<bool, String> {
+    match input.trim().to_ascii_lowercase().as_str() {
+        "y" | "yes" => Ok(true),
+        "n" | "no" => Ok(false),
+        other => Err(format!(
+            "ambiguous confirmation input '{}': expected 'y'/'yes' or 'n'/'no'",
+            other
+        )),
+    }
+}
+
+// ── Report output path validation (#1609) ─────────────────────────────────────
+
+/// Validate a report output path before any file is created.
+///
+/// Checks that:
+/// - the path is non-empty and has a file name,
+/// - the parent directory exists and is a directory,
+/// - the target path is not an existing directory,
+/// - the parent directory is writable (probed without creating the target).
+///
+/// Returns a clear error string on failure so report generation can abort
+/// before writing partial files.
+fn validate_report_output_path(path: &std::path::Path) -> Result<(), String> {
+    if path.as_os_str().is_empty() {
+        return Err("output path must not be empty".to_string());
+    }
+    if path.file_name().is_none() {
+        return Err(format!(
+            "output path '{}' does not name a file",
+            path.display()
+        ));
+    }
+    if path.is_dir() {
+        return Err(format!(
+            "output path '{}' is an existing directory",
+            path.display()
+        ));
+    }
+    let parent = match path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => std::path::Path::new("."),
+    };
+    if !parent.exists() {
+        return Err(format!(
+            "output directory '{}' does not exist",
+            parent.display()
+        ));
+    }
+    if !parent.is_dir() {
+        return Err(format!(
+            "output parent '{}' is not a directory",
+            parent.display()
+        ));
+    }
+    // Probe writability by creating and removing a uniquely named temp file in
+    // the parent directory.  This never touches the target path itself.
+    let probe = parent.join(format!(
+        ".anchorkit-write-probe-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    ));
+    match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&probe)
+    {
+        Ok(_) => {
+            let _ = std::fs::remove_file(&probe);
+            Ok(())
+        },
+        Err(e) => Err(format!(
+            "output directory '{}' is not writable: {}",
+            parent.display(),
+            e
+        )),
+    }
+}
+
 #[cfg(test)]
 mod status_diagnostic_tests {
-    use super::status_http_failure;
+    use super::{parse_confirmation, status_http_failure, validate_report_output_path};
+
+    #[test]
+    fn confirmation_accepts_documented_forms() {
+        assert_eq!(parse_confirmation("y"), Ok(true));
+        assert_eq!(parse_confirmation("YES"), Ok(true));
+        assert_eq!(parse_confirmation("  Yes \n"), Ok(true));
+        assert_eq!(parse_confirmation("n"), Ok(false));
+        assert_eq!(parse_confirmation("No"), Ok(false));
+        assert_eq!(parse_confirmation("\tno "), Ok(false));
+    }
+
+    #[test]
+    fn confirmation_rejects_ambiguous_and_empty_input() {
+        for input in ["", "   ", "maybe", "yep", "1", "true"] {
+            let err = parse_confirmation(input).unwrap_err();
+            assert!(
+                err.contains("expected 'y'/'yes' or 'n'/'no'"),
+                "unexpected diagnostic for {input:?}: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn report_output_path_accepts_writable_file_in_existing_dir() {
+        let dir = std::env::temp_dir().join(format!(
+            "anchorkit-report-path-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("report.json");
+        let result = validate_report_output_path(&target);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(result.is_ok(), "got: {result:?}");
+    }
+
+    #[test]
+    fn report_output_path_rejects_missing_parent_directory() {
+        let missing = std::env::temp_dir()
+            .join("anchorkit-nonexistent-parent-xyzzy")
+            .join("report.json");
+        let err = validate_report_output_path(&missing).unwrap_err();
+        assert!(err.contains("does not exist"), "got: {err}");
+    }
+
+    #[test]
+    fn report_output_path_rejects_existing_directory_target() {
+        let dir = std::env::temp_dir().join(format!(
+            "anchorkit-report-dir-target-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let err = validate_report_output_path(&dir).unwrap_err();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(err.contains("existing directory"), "got: {err}");
+    }
+
+    #[test]
+    fn report_output_path_rejects_empty_path() {
+        let err = validate_report_output_path(std::path::Path::new("")).unwrap_err();
+        assert!(err.contains("must not be empty"), "got: {err}");
+    }
 
     #[test]
     fn http_failure_includes_only_available_request_id() {

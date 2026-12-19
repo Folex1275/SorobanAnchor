@@ -56,3 +56,17 @@ else
     echo "   Config validation FAILED — deployment blocked." >&2
     exit 1
 fi
+echo
+
+# ── 7. HTTP example commands with an explicit default timeout ────────────────
+# Runnable examples should demonstrate bounded network behavior rather than
+# relying on implicit defaults. Every HTTP command below passes an explicit
+# timeout so a stalled endpoint cannot hang a script or CI job.
+DEFAULT_TIMEOUT="${ANCHORKIT_HTTP_TIMEOUT:-30}"
+echo "7. HTTP example commands (explicit timeout: ${DEFAULT_TIMEOUT}s):"
+echo "   # Illustrative only — substitute your own endpoint before running."
+echo "   $CLI --timeout ${DEFAULT_TIMEOUT} http get --url \"\$ENDPOINT\""
+echo "   $CLI --timeout ${DEFAULT_TIMEOUT} http post --url \"\$ENDPOINT\" --data '{}'"
+echo "   # Offline equivalent (no network access required):"
+echo "   $CLI offline validate --timeout ${DEFAULT_TIMEOUT}"
+echo

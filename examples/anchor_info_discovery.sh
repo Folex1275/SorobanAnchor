@@ -10,10 +10,16 @@ echo ""
 # Configuration
 ANCHOR_ADDRESS="GANCHOR123..."
 DOMAIN="anchor.example.com"
+# Explicit default timeout (seconds) for any HTTP command shown in this example
+HTTP_TIMEOUT="${HTTP_TIMEOUT:-30}"
 
 echo "1. Fetching anchor info from $DOMAIN..."
 # In production, this would make an HTTP request to:
 # https://anchor.example.com/.well-known/stellar.toml
+# Always bound network calls with an explicit timeout, e.g.:
+#   curl --max-time "$HTTP_TIMEOUT" https://anchor.example.com/.well-known/stellar.toml
+# (This example is illustrative only and performs no live network requests.)
+=======
 
 echo "   ✓ Fetched stellar.toml"
 echo "   ✓ Cached with 1 hour TTL"
@@ -72,7 +78,9 @@ echo ""
 
 echo "Step 1: Fetch anchor info"
 echo "  → GET https://$DOMAIN/.well-known/stellar.toml"
+echo "  → Timeout: ${HTTP_TIMEOUT}s (explicit --max-time)"
 echo "  → Cache for 1 hour"
+=======
 echo ""
 
 echo "Step 2: Validate asset support"
@@ -94,8 +102,10 @@ echo ""
 
 echo "Step 5: Proceed with deposit"
 echo "  → POST https://api.example.com/sep24/transactions/deposit/interactive"
+echo "  → Timeout: ${HTTP_TIMEOUT}s (explicit --max-time)"
 echo "  → Asset: USDC"
 echo "  → Amount: $DEPOSIT_AMOUNT"
+=======
 echo ""
 
 echo "=== Cache Management ==="
@@ -110,8 +120,9 @@ echo ""
 
 echo "Manual refresh:"
 echo "  → contract.refresh_anchor_info(anchor, domain)"
-echo "  → Fetches latest stellar.toml"
+echo "  → Fetches latest stellar.toml (with explicit timeout, e.g. ${HTTP_TIMEOUT}s)"
 echo "  → Updates cache with new TTL"
+=======
 echo ""
 
 echo "=== Multi-Asset Comparison ==="
@@ -166,14 +177,17 @@ fn process_deposit(
     amount: u64,
 ) -> Result<(), Error> {
     // 1. Ensure anchor info is cached
+    // Default timeout (seconds) for the underlying HTTP fetch
+    const DEFAULT_HTTP_TIMEOUT: u64 = 30;
     let toml = match contract.get_anchor_toml(anchor) {
         Ok(t) => t,
         Err(Error::CacheNotFound) | Err(Error::CacheExpired) => {
             let domain = String::from_str(env, "anchor.example.com");
-            contract.fetch_anchor_info(anchor, domain, None)?
+            contract.fetch_anchor_info(anchor, domain, Some(DEFAULT_HTTP_TIMEOUT))?
         }
         Err(e) => return Err(e),
     };
+=======
 
     // 2. Validate asset support
     if !contract.anchor_supports_deposits(anchor, asset_code.clone())? {
