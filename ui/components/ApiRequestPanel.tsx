@@ -124,7 +124,9 @@ export const ApiRequestPanel: React.FC<ApiRequestPanelProps> = ({
               <code>{formatJson(response)}</code>
             </pre>
           ) : (
-            <div className="empty-state">No response yet</div>
+            <div className="empty-state" role="status" aria-live="polite">
+              No response yet
+            </div>
           )}
         </div>
       </div>

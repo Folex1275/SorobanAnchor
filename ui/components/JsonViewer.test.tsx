@@ -19,6 +19,9 @@ function buildLargeArray(size: number): number[] {
   return Array.from({ length: size }, (_, i) => i);
 }
 
+const emptyObjectFixture: Record<string, unknown> = {};
+const emptyArrayFixture: unknown[] = [];
+
 // ─── Tests ────────────────────────────────────────────────────────────────────
 
 describe("JsonViewer", () => {
@@ -214,5 +217,17 @@ describe("JsonViewer", () => {
     rerender(<JsonViewer data={flatObject} theme="arctic" />);
     rerender(<JsonViewer data={flatObject} theme="forest" />);
     expect(screen.getByText(/"name"/)).toBeInTheDocument();
+  });
+
+  test("renders empty object response state consistently", () => {
+    const { container } = render(<JsonViewer data={emptyObjectFixture} />);
+    expect(container.firstChild).toMatchSnapshot();
+    expect(screen.getByText(/\{\}/)).toBeInTheDocument();
+  });
+
+  test("renders empty array response state consistently", () => {
+    const { container } = render(<JsonViewer data={emptyArrayFixture} />);
+    expect(container.firstChild).toMatchSnapshot();
+    expect(screen.getByText(/\[\]/)).toBeInTheDocument();
   });
 });
